@@ -19,6 +19,11 @@
     {
       "usernameText": "123456",
       "passwordEnc": "DUbLN0viunGRFjIdwDA="
+    },
+    {
+      "usernameText": "qwerty",
+      "passwordEnc": "EZtqVuMUA32tTD+uNvg=",
+      "publickey": "-----BEGIN PUBLIC KEY-----\r\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuaB5kHvahiq2NHt0supE\r\ntAZoWmpoXCpmEoJBcRrK0Nf0JXLYz3coAJBHLr/gQJeUk8Uvlx/KlG+qB93pc/3f\r\npoV3gsUaUKFV3nVQXx5KUadXvq/rOg0wZ6GJowVK8+BzcQQdxCReepm42ETGgVvv\r\n0OzB59MdHaAfEVKCw+RbTXb7rUzg4KePzEX1PtMOye104/93jKZUQwlVnjoifwPW\r\nsUjy/mEudjr6pmMSUmMkdgoWTxJT+Fq39uNqmXEFk4yt83wYU+gLEWyMuRUfbpRV\r\nyPSBF446Jsm5R1xeFMSOa08PBvNbqX1K9r7B0UF5fo4GPp80dUipMkAHpguWXdw6\r\npwIDAQAB\r\n-----END PUBLIC KEY-----"
     }
   ]
 }

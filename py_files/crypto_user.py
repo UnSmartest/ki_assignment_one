@@ -191,6 +191,8 @@ def create_symetric_key(to_user:str, sender:str)-> str:
     check_username(sender)
     check_username(to_user)
     public_key_path = KEYS_DIR/f"{to_user}_public.pem"
+    if not public_key_path.exists():
+        generate_keypair(to_user)
     #check user name then create the .pem file
 
     Nonce = get_random_bytes(4)
@@ -240,6 +242,7 @@ def main():
             print(encrypt_password(sys.argv[2], read_stdin()))
         elif cmd == "check_password" and len(sys.argv) >= 4:
             print("OK" if check_password(sys.argv[2], sys.argv[3], read_stdin()) else "FAIL")
+
         elif cmd == "generate_keypair" and len(sys.argv) >= 3:
             print(generate_keypair(sys.argv[2]))
         elif cmd == "create_symetric_key" and len(sys.argv) >= 4:
