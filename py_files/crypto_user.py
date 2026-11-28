@@ -21,14 +21,18 @@ from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from Crypto.Cipher import AES, ARC4, DES
+from Crypto.Cipher import AES, ARC4, DES, PKCS1_OAEP
 from Crypto.Random import get_random_bytes
 
 from crypto_logger import log_crypto, update_stats
 
+# libary for key sharing
+from Crypto.PublicKey import RSA
+
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
 DATA_DIR = PROJECT_ROOT / "data"
+KEYS_DIR = DATA_DIR / "key"
 
 # Master keys (for assignment - normally would use env vars)
 MASTER_KEY_AES = b"1234567890123456"  # 16 bytes
@@ -166,6 +170,56 @@ def check_password(username: str, enc_b64: str, password: str) -> bool:
     return hmac.compare_digest(raw, password.encode("utf-8"))
 
 
+
+# key sharing functuion
+def generate_keypair(username:str) -> str:
+    check_username(username)
+    KEYS_DIR.mkdir(parents=True, exist_ok=True)
+    #check user name then create the directory
+
+    key = RSA.generate(2048)
+    private = key.export_key()
+    public = key.public_key().export_key()
+
+    #save it to pem file and put into directory
+    (KEYS_DIR/f"{username}_private.pem").write_bytes(private)
+    (KEYS_DIR/f"{username}_public.pem").write_bytes(public)
+
+    return public.decode("ascii")
+
+def create_symetric_key(to_user:str, sender:str)-> str:
+    check_username(sender)
+    check_username(to_user)
+    public_key_path = KEYS_DIR/f"{to_user}_public.pem"
+    #check user name then create the .pem file
+
+    Nonce = get_random_bytes(4)
+    other_user_public_key = RSA.import_key(public_key_path.read_bytes())
+    cipher= PKCS1_OAEP.new(other_user_public_key)
+    encrypted = cipher.encrypt(Nonce)
+
+    stored_key = encrypt_aes_ctr(Nonce, MASTER_KEY_AES)
+
+    return {
+        "to_user_public_key": base64.b64encode(encrypted).decode("ascii"),
+        "key_enc": base64.b64encode(stored_key).decode("ascii"),
+    }
+
+def verify_shared_key(to_user: str, key_other_user: str, stored_key: str) -> bool:
+    check_username(to_user)
+    private_key_path = KEYS_DIR / f"{to_user}_private.pem"
+    #check user name then create the .pem file
+
+    other_user_private_key = RSA.import_key(private_key_path.read_bytes())
+    key_for_recipient = base64.b64decode(key_other_user.strip())
+
+    cipher = PKCS1_OAEP.new(other_user_private_key)
+    decrypted = cipher.decrypt(key_for_recipient)
+
+    expected_key = decrypt_aes_ctr(base64.b64decode(stored_key), MASTER_KEY_AES)
+    return hmac.compare_digest(decrypted, expected_key)
+
+
 def read_stdin() -> str:
     # read raw bytes so non-ASCII text survives on Windows
     return sys.stdin.buffer.read().decode("utf-8")
@@ -186,6 +240,12 @@ def main():
             print(encrypt_password(sys.argv[2], read_stdin()))
         elif cmd == "check_password" and len(sys.argv) >= 4:
             print("OK" if check_password(sys.argv[2], sys.argv[3], read_stdin()) else "FAIL")
+        elif cmd == "generate_keypair" and len(sys.argv) >= 3:
+            print(generate_keypair(sys.argv[2]))
+        elif cmd == "create_symetric_key" and len(sys.argv) >= 4:
+            print(json.dumps(create_symetric_key(sys.argv[2], sys.argv[3])))
+        elif cmd == "verify_shared_key" and len(sys.argv) >= 4:
+            print("OK" if verify_shared_key(sys.argv[2], read_stdin(), sys.argv[3]) else "FAIL")
         else:
             print(json.dumps({"error": "bad command"}))
             sys.exit(2)
