@@ -187,33 +187,33 @@ def generate_keypair(username:str) -> str:
 
     return public.decode("ascii")
 
-def create_symetric_key(to_user:str, sender:str)-> str:
-    check_username(sender)
-    check_username(to_user)
-    public_key_path = KEYS_DIR/f"{to_user}_public.pem"
+def create_symetric_key(requester:str, document_owner:str)-> str:
+    check_username(document_owner)
+    check_username(requester)
+    public_key_path = KEYS_DIR/f"{requester}_public.pem"
     if not public_key_path.exists():
-        generate_keypair(to_user)
+        generate_keypair(requester)
     #check user name then create the .pem file
 
-    Nonce = get_random_bytes(4)
-    other_user_public_key = RSA.import_key(public_key_path.read_bytes())
-    cipher= PKCS1_OAEP.new(other_user_public_key)
-    encrypted = cipher.encrypt(Nonce)
+    sym_key = get_random_bytes(4)
+    requester_public_key = RSA.import_key(public_key_path.read_bytes())
+    cipher= PKCS1_OAEP.new(requester_public_key)
+    encrypted = cipher.encrypt(sym_key)
 
-    stored_key = encrypt_aes_ctr(Nonce, MASTER_KEY_AES)
+    stored_key = encrypt_aes_ctr(sym_key, MASTER_KEY_AES)
 
     return {
-        "to_user_public_key": base64.b64encode(encrypted).decode("ascii"),
+        "requester_public_key": base64.b64encode(encrypted).decode("ascii"),
         "key_enc": base64.b64encode(stored_key).decode("ascii"),
     }
 
-def verify_shared_key(to_user: str, key_other_user: str, stored_key: str) -> bool:
-    check_username(to_user)
-    private_key_path = KEYS_DIR / f"{to_user}_private.pem"
+def verify_shared_key(requester: str, enc_for_requester: str, stored_key: str) -> bool:
+    check_username(requester)
+    private_key_path = KEYS_DIR / f"{requester}_private.pem"
     #check user name then create the .pem file
 
     other_user_private_key = RSA.import_key(private_key_path.read_bytes())
-    key_for_recipient = base64.b64decode(key_other_user.strip())
+    key_for_recipient = base64.b64decode(enc_for_requester.strip())
 
     cipher = PKCS1_OAEP.new(other_user_private_key)
     decrypted = cipher.decrypt(key_for_recipient)

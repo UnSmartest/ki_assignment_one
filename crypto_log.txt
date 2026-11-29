@@ -461,3 +461,57 @@
 [2026-11-29 02:06:41] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002170s
 [2026-11-29 02:07:11] Type: Decryption | Method: AES | File: qwerty_password | Size: 6 bytes | Time: 0.002375s
 [2026-11-29 02:07:11] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002186s
+[2026-11-29 13:22:52] Type: Decryption | Method: AES | File: 123456_password | Size: 6 bytes | Time: 0.002397s
+[2026-11-29 13:22:52] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002267s
+[2026-11-29 13:23:15] Type: Encryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002227s
+[2026-11-29 13:23:29] Type: Decryption | Method: AES | File: 123456_password | Size: 6 bytes | Time: 0.002141s
+[2026-11-29 13:23:29] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002207s
+[2026-11-29 13:23:41] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002510s
+[2026-11-29 13:23:43] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002129s
+[2026-11-29 13:23:45] Type: Decryption | Method: AES | File: 123456:RobloxScreenShot20260430_204658712.png | Size: 2710701 bytes | Time: 0.005090s
+[2026-11-29 13:23:48] Type: Decryption | Method: AES | File: 123456:Analisis Perilaku Masyarakat Indonesia dalam Melindungi Personally Identifiable Information Fawwaz Reynardio E. 5025241167 ver1.pdf | Size: 231384 bytes | Time: 0.003209s
+[2026-11-29 13:23:51] Type: Decryption | Method: AES | File: 123456:10-+nasiroh.pdf | Size: 174328 bytes | Time: 0.003991s
+[2026-11-29 13:23:53] Type: Decryption | Method: AES | File: 123456:New Game Project (DEBUG) 2025-08-05 22-59-24.mp4 | Size: 15547376 bytes | Time: 0.012926s
+[2026-11-29 14:15:00] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.003510s
+[2026-11-29 14:15:29] Type: Decryption | Method: AES | File: qwerty_password | Size: 6 bytes | Time: 0.002131s
+[2026-11-29 14:15:29] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002919s
+[2026-11-29 14:15:40] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002079s
+[2026-11-29 14:15:43] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002145s
+[2026-11-29 14:15:57] Type: Decryption | Method: AES | File: 123456_password | Size: 6 bytes | Time: 0.002109s
+[2026-11-29 14:15:57] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002052s
+[2026-11-29 14:16:28] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002292s
+[2026-11-29 14:16:38] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002101s
+[2026-11-29 14:16:51] Type: Decryption | Method: AES | File: 123456_password | Size: 6 bytes | Time: 0.002169s
+[2026-11-29 14:16:51] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002057s
+[2026-11-29 14:17:52] Type: Decryption | Method: AES | File: qwerty_password | Size: 6 bytes | Time: 0.002684s
+[2026-11-29 14:17:52] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002354s
+[2026-11-29 14:18:04] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002173s
+[2026-11-29 14:18:07] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002139s
+[2026-11-29 14:18:09] Type: Decryption | Method: AES | File: qwerty:render 2.png | Size: 3839016 bytes | Time: 0.005171s
+[2026-11-29 14:18:12] Type: Decryption | Method: AES | File: qwerty:Pancasila_and_Rukun_Negara_A_Relation_of.pdf | Size: 209099 bytes | Time: 0.003323s
+[2026-11-29 14:18:17] Type: Decryption | Method: AES | File: qwerty:Rangkuman Pidato.pdf | Size: 108031 bytes | Time: 0.004088s
+[2026-11-29 14:18:19] Type: Decryption | Method: AES | File: qwerty:good refrence.mp4 | Size: 4191126 bytes | Time: 0.005356s
+[2026-11-29 15:00:03] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.003073s
+[2026-11-29 15:00:21] Type: Encryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002058s
+[2026-11-29 15:00:38] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002094s
+[2026-11-29 15:01:07] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002525s
+[2026-11-29 15:01:28] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002140s
+[2026-11-29 15:04:10] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002243s
+[2026-11-29 15:04:58] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002419s
+[2026-11-29 15:05:06] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002146s
+[2026-11-29 15:05:33] Type: Decryption | Method: AES | File: 12_password | Size: 2 bytes | Time: 0.002150s
+[2026-11-29 15:05:40] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002172s
+[2026-11-29 15:35:02] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002510s
+[2026-11-29 15:38:54] Type: Decryption | Method: AES | File: qwerty_password | Size: 6 bytes | Time: 0.002085s
+[2026-11-29 15:38:54] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002326s
+[2026-11-29 15:39:05] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002178s
+[2026-11-29 15:39:06] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002079s
+[2026-11-29 15:39:06] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002126s
+[2026-11-29 15:39:06] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002247s
+[2026-11-29 15:39:09] Type: Decryption | Method: AES | File: 123456_documents | Size: 528 bytes | Time: 0.002264s
+[2026-11-29 15:39:39] Type: Decryption | Method: AES | File: 123456:RobloxScreenShot20260430_204658712.png | Size: 2710701 bytes | Time: 0.003871s
+[2026-11-29 15:39:47] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.001997s
+[2026-11-29 15:39:52] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002045s
+[2026-11-29 15:39:53] Type: Decryption | Method: AES | File: qwerty_documents | Size: 389 bytes | Time: 0.002376s
+[2026-11-29 15:40:03] Type: Decryption | Method: AES | File: qwerty:Pancasila_and_Rukun_Negara_A_Relation_of.pdf | Size: 209099 bytes | Time: 0.003093s
+[2026-11-29 15:41:57] Type: Decryption | Method: AES | File: 1_password | Size: 1 bytes | Time: 0.002113s

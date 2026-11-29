@@ -3,14 +3,14 @@ CRYPTO STATISTICS (Average Speed & Performance)
 Mode: CTR (AES/DES) | RC4 (Stream Cipher)
 ============================================================
 
-Last Updated: 2026-11-29 02:07:11
+Last Updated: 2026-11-29 15:41:57
 
 Algorithm Type: Encryption
 Method: AES
-  Number of operations: 116
-  Total time: 2.572227s
-  Average time: 0.022174s (22.174ms)
-  Fastest: 0.002140s
+  Number of operations: 118
+  Total time: 2.576512s
+  Average time: 0.021835s (21.835ms)
+  Fastest: 0.002058s
   Slowest: 0.662999s
 
 Algorithm Type: Encryption
@@ -31,9 +31,9 @@ Method: RC4
 
 Algorithm Type: Decryption
 Method: AES
-  Number of operations: 132
-  Total time: 0.398446s
-  Average time: 0.003019s (3.019ms)
+  Number of operations: 184
+  Total time: 0.544437s
+  Average time: 0.002959s (2.959ms)
   Fastest: 0.000026s
   Slowest: 0.012970s
 

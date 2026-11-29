@@ -165,7 +165,7 @@ const server = http.createServer((req, res) => {
                 const alreadyRequested = requestDB.requests.some(request =>
                     request.requester === requester &&
                     request.recipient === recipient &&
-                    request.status === "pending"
+                    (request.status === "pending"|| request.status === "accepted")
                 );
 
                 if(alreadyRequested){
@@ -213,7 +213,7 @@ const server = http.createServer((req, res) => {
         }
 
         const requestDB = readJson(viewRequestsPath);
-        const incomingRequests = (requestDB.requests || []).filter(request => request.recipient === recipient);
+        const incomingRequests = (requestDB.requests || []).filter(request => request.recipient === recipient).map(({ keyForStorage, ...safeRequest }) => safeRequest);
 
         res.writeHead(200, {"Content-Type":"application/json"});
         res.end(JSON.stringify({requests:incomingRequests}));
@@ -226,7 +226,7 @@ const server = http.createServer((req, res) => {
             body += chunk.toString();
         });
 
-        req.on("end", () => {
+        req.on("end", async() => {
             try{
                 const payload = JSON.parse(body);
                 const {requestID, recipient} = payload;
@@ -254,13 +254,35 @@ const server = http.createServer((req, res) => {
                     return;
                 }
 
-                request.status = "accepted";
-                writeJson(viewRequestsPath, requestDB);
+                // Generate RSA-encrypted key for requester + AES-encrypted key for server
+                const rawOut = await runPython([
+                    "py_files/crypto_user.py",
+                    "create_symetric_key",
+                    request.requester,
+                    recipient
+                ]);
+                const { requester_public_key, key_enc } = JSON.parse(rawOut.trim());
+
+                // Re-read DB in case concurrent updates happened while Python ran
+                const freshDB = readJson(viewRequestsPath);
+                const freshItem = (freshDB.requests || []).find(
+                    item => item.id === requestID && item.recipient === recipient
+                );
+                if (!freshItem || freshItem.status !== "pending") {
+                    res.writeHead(409, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Request is no longer pending" }));
+                    return;
+                }
+                freshItem.status = "accepted";
+                freshItem.keyForRecipient = requester_public_key;
+                freshItem.keyForStorage = key_enc;
+                writeJson(viewRequestsPath, freshDB);
 
                 res.writeHead(200, {"Content-Type":"application/json"});
                 res.end(JSON.stringify({
                     success: true,
-                    message: "Request accepted"
+                    message: "Request accepted",
+                    sharedKey: requester_public_key
                 }));
             } catch (error) {
                 console.error(error);
@@ -317,7 +339,88 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
+    // List accepted requests for a requester
+    if (req.method === "GET" && req.url.startsWith("/shared-keys")) {
+        const url = new URL(req.url, "http://localhost");
+        const requester = url.searchParams.get("requester");
+        if (!requester || !USERNAME_RE.test(requester)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Invalid requester" }));
+            return;
+        }
 
+        const requestDB = readJson(viewRequestsPath);
+        const accepted = (requestDB.requests || [])
+            .filter(r => r.requester === requester && r.status === "accepted")
+            .map(r => ({
+                id: r.id,
+                owner: r.recipient,
+                sharedKey: r.keyForRecipient
+            }));
+
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ requests: accepted }));
+        return;
+    }
+
+    // Verify pasted shared key and return owner's decrypted data + file list
+    if (req.method === "POST" && req.url === "/verify-shared-key") {
+        let body = "";
+        req.on("data", chunk => { body += chunk.toString(); });
+        req.on("end", async () => {
+            try {
+                const { requester, owner, sharedKey } = JSON.parse(body);
+                if (!requester || !owner || !sharedKey ||
+                    !USERNAME_RE.test(requester) || !USERNAME_RE.test(owner)) {
+                    res.writeHead(400, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Invalid input" }));
+                    return;
+                }
+
+                const requestDB = readJson(viewRequestsPath);
+                const acceptedReq = (requestDB.requests || []).find(
+                    r => r.requester === requester && r.recipient === owner && r.status === "accepted"
+                );
+
+                if (!acceptedReq || !acceptedReq.keyForStorage) {
+                    res.writeHead(403, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "No accepted request found" }));
+                    return;
+                }
+
+                // Verify RSA decryption matches stored AES key
+                const check = await runPython(
+                    ["py_files/crypto_user.py", "verify_shared_key", requester, acceptedReq.keyForStorage],
+                    sharedKey.trim()
+                );
+
+                if (check.trim() !== "OK") {
+                    res.writeHead(401, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Invalid shared key" }));
+                    return;
+                }
+
+                // Key is valid -> decrypt owner's registration sections
+                let userData = { sections: {} };
+                try {
+                    const rawData = await runPython(["py_files/crypto_user.py", "decrypt_user", owner, "AES"]);
+                    userData = JSON.parse(rawData);
+                } catch {}
+
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    success: true,
+                    owner,
+                    sections: userData.sections || {}
+                }));
+            } catch (error) {
+                console.error(`[VERIFY ERR]: ${error.message}`);
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: "Key verification failed" }));
+            }
+        });
+        return;
+    }
     // Sign up (password is stored AES-encrypted, never in plaintext)
     if(req.method === "POST" && req.url === "/sign-up"){ 
         let body = "";
@@ -340,6 +443,7 @@ const server = http.createServer((req, res) => {
                 }
 
                 const passwordEnc = (await runPython(["py_files/crypto_user.py", "encrypt_password", usernameText], passwordText)).trim();
+                const publickey = (await runPython(["py_files/crypto_user.py", "generate_keypair", usernameText])).trim(); //add public key
 
                 const dbData = readJson(userDbPath);   // re-read: file may have changed while python ran
                 if (!dbData.users) dbData.users = [];
@@ -348,7 +452,7 @@ const server = http.createServer((req, res) => {
                     res.end(JSON.stringify({ error: "Username already exists" }));
                     return;
                 }
-                dbData.users.push({ usernameText, passwordEnc });
+                dbData.users.push({ usernameText, passwordEnc, publickey });
                 writeJson(userDbPath, dbData);
 
                 res.writeHead(201, { "Content-Type": "application/json" });
