@@ -506,6 +506,13 @@
           <div id="other-users-list">
             <p>work in progress</p>
           </div>
+
+          <div class="section-header">
+            <h2>Approved Access</h2>
+          </div>
+          <div id="approved-access-list">
+            <p class="empty-requests">no approved requests yet</p>
+          </div>
          </div>
 
         <!-- View Requests -->
@@ -546,7 +553,7 @@
           btn.classList.add("active");
           document.getElementById(btn.dataset.tab).classList.add("active");
 
-          if(btn.dataset.tab === "view-other-users") loadOtherUsers();
+          if(btn.dataset.tab === "view-other-users") {loadOtherUsers(); loadApprovedAccess();}
           if(btn.dataset.tab === "view-requests") loadViewRequests();
         });
       });
@@ -672,6 +679,127 @@
               container.textContent = 'Failed to load users.';
           }
       }
+      
+      async function loadApprovedAccess() {
+        const container = document.getElementById("approved-access-list");
+        try {
+          const response = await fetch(
+            `/shared-keys?requester=${encodeURIComponent(activeUser)}`
+          );
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.error || "Failed to load approved requests");
+          }
+
+          const approved = data.requests || [];
+          container.innerHTML = "";
+
+          if (approved.length === 0) {
+            container.innerHTML =
+              '<p class="empty-requests">no approved requests yet</p>';
+            return;
+          }
+
+          const list = document.createElement("div");
+          list.className = "user-list";
+
+          approved.forEach((reqItem) => {
+            const item = document.createElement("div");
+            item.className = "user-item";
+            item.style.flexWrap = "wrap";
+            item.style.gap = "10px";
+
+            const ownerLabel = document.createElement("span");
+            ownerLabel.className = "username";
+            ownerLabel.textContent = reqItem.owner;
+
+            const rightControls = document.createElement("div");
+            rightControls.style.display = "flex";
+            rightControls.style.gap = "8px";
+            rightControls.style.alignItems = "center";
+
+            const keyInput = document.createElement("input");
+            keyInput.type = "text";
+            keyInput.placeholder = "Paste shared key here...";
+            keyInput.style.padding = "7px";
+            keyInput.style.width = "260px";
+
+            const viewDocsBtn = document.createElement("button");
+            viewDocsBtn.type = "button";
+            viewDocsBtn.className = "view-btn";
+            viewDocsBtn.style.padding = "8px 14px";
+            viewDocsBtn.textContent = "View";
+
+            viewDocsBtn.addEventListener("click", () => {
+              const pastedKey = keyInput.value.trim();
+              if (!pastedKey) {
+                alert("enter the shared ke.");
+                return;
+              }
+              verifyAndViewUserDocs(reqItem.owner, pastedKey);
+            });
+
+            rightControls.append(keyInput, viewDocsBtn);
+            item.append(ownerLabel, rightControls);
+            list.appendChild(item);
+          });
+
+          container.appendChild(list);
+        } catch (error) {
+          console.error("Failed to load approved access:", error);
+          container.innerHTML =
+            '<p class="empty-requests">Failed to load approved requests</p>';
+        }
+      }
+
+      async function verifyAndViewUserDocs(owner, sharedKey) {
+        try {
+          //send the shared key
+          const response = await fetch("/verify-shared-key", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              requester: activeUser,
+              owner,
+              sharedKey
+            })
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            alert(data.error || "Invalid shared key");
+            return;
+          }
+
+          // Extract uploaded files from the ownerdecrypted documents section
+          const files = (data.sections?.documents?.files || []).filter(
+            (f) => f.filename
+          );
+
+          let html = `<h3>${owner} Documents</h3>`;
+          if (files.length === 0) {
+            html += `<p>No documents uploaded by ${owner}.</p>`;
+          } else {
+            html += `<div class="user-list">`;
+            files.forEach((f) => {
+              html += `
+                <div class="user-item">
+                  <span><strong>${f.field}:</strong> ${f.filename}</span>
+                  <button type="button" class="view-btn" onclick="viewFile('${f.filename}', '${owner}')">View</button>
+                </div>
+              `;
+            });
+            html += `</div>`;
+          }
+
+          document.getElementById("modalBody").innerHTML = html;
+          document.getElementById("fileModal").style.display = "block";
+        } catch (error) {
+          console.error("Verification failed:", error);
+          alert("Failed to verify shared key");
+        }
+      }
+
 
       // View Request page
       let viewRequests = []; //in form of {username, status}
@@ -711,33 +839,46 @@
               requestElement.className = "view-request-item";
 
               requestElement.innerHTML = `
-                  <div class="view-request-info">
-                      <span class="view-request-username">${request.requester}</span>
-                      <span class="view-request-description">
-                          wants to view your documents.
-                      </span>
-                  </div>
+                    <div class="view-request-info">
+                        <span class="view-request-username">${request.requester}</span>
+                        <span class="view-request-description">
+                            wants to view your documents.
+                        </span>
+                    </div>
 
-                  <div class="view-request-actions">
-                      ${
-                          request.status === "pending"
-                          ? `
-                              <button class="accept-btn"
-                                  onclick="acceptRequest(${index})">
-                                  Accept
-                              </button>
-                              <button class="deny-btn"
-                                  onclick="denyRequest(${index})">
-                                  Deny
-                              </button>
-                          `
-                          : `
-                              <span class="view-request-accepted">
-                                  Accepted
-                              </span>
-                          `
-                      }
-                  </div>
+                    <div class="view-request-actions">
+                        ${
+                            request.status === "pending"
+                            ? `
+                                <button class="accept-btn"
+                                    onclick="acceptRequest(${index})">
+                                    Accept
+                                </button>
+                                <button class="deny-btn"
+                                    onclick="denyRequest(${index})">
+                                    Deny
+                                </button>
+                            `
+                            : `
+                                <span class="view-request-accepted">
+                                    Accepted
+                                </span>
+                            `
+                        }
+                    </div>
+
+
+                  ${
+                      request.status === "accepted" && request.keyForRecipient
+                      ? `
+                          <div class="encrypted-key-section">
+                              <div class="encrypted-key-text">${request.keyForRecipient}</div>
+                              <button type="button" class="copy-key-btn" onclick="navigator.clipboard.writeText('${request.keyForRecipient}'); alert('Copied');">Copy Key</button>
+                          </div>
+                      `
+                      : ""
+                  }
+                      
               `;
 
               container.appendChild(requestElement);
@@ -1004,9 +1145,9 @@
         }
       }
 
-      window.viewFile = function(name) {
+      window.viewFile = function(name,owner = activeUser) {
         const ext = name.split('.').pop().toLowerCase();
-        const url = `/view-file/${encodeURIComponent(activeUser)}/${encodeURIComponent(name)}`;
+        const url = `/view-file/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
         let content = `<h3>${name}</h3>`;
         if (['jpg', 'jpeg', 'png'].includes(ext)) {
           content += `<img src="${url}" style="max-width:100%; max-height:400px;" alt="${name}"/>`;

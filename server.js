@@ -261,7 +261,7 @@ const server = http.createServer((req, res) => {
                     request.requester,
                     recipient
                 ]);
-                const { requester_public_key, key_enc } = JSON.parse(rawOut.trim());
+                const { key_for_requester, key_for_storage } = JSON.parse(rawOut.trim());
 
                 // Re-read DB in case concurrent updates happened while Python ran
                 const freshDB = readJson(viewRequestsPath);
@@ -274,15 +274,15 @@ const server = http.createServer((req, res) => {
                     return;
                 }
                 freshItem.status = "accepted";
-                freshItem.keyForRecipient = requester_public_key;
-                freshItem.keyForStorage = key_enc;
+                freshItem.keyForRecipient = key_for_requester;
+                freshItem.keyForStorage = key_for_storage;
                 writeJson(viewRequestsPath, freshDB);
 
                 res.writeHead(200, {"Content-Type":"application/json"});
                 res.end(JSON.stringify({
                     success: true,
                     message: "Request accepted",
-                    sharedKey: requester_public_key
+                    sharedKey: key_for_requester
                 }));
             } catch (error) {
                 console.error(error);
@@ -355,7 +355,6 @@ const server = http.createServer((req, res) => {
             .map(r => ({
                 id: r.id,
                 owner: r.recipient,
-                sharedKey: r.keyForRecipient
             }));
 
         res.writeHead(200, { "Content-Type": "application/json" });

@@ -195,7 +195,7 @@ def create_symetric_key(requester:str, document_owner:str)-> str:
         generate_keypair(requester)
     #check user name then create the .pem file
 
-    sym_key = get_random_bytes(4)
+    sym_key = get_random_bytes(16)
     requester_public_key = RSA.import_key(public_key_path.read_bytes())
     cipher= PKCS1_OAEP.new(requester_public_key)
     encrypted = cipher.encrypt(sym_key)
@@ -203,20 +203,20 @@ def create_symetric_key(requester:str, document_owner:str)-> str:
     stored_key = encrypt_aes_ctr(sym_key, MASTER_KEY_AES)
 
     return {
-        "requester_public_key": base64.b64encode(encrypted).decode("ascii"),
-        "key_enc": base64.b64encode(stored_key).decode("ascii"),
+        "key_for_requester": base64.b64encode(encrypted).decode("ascii"),
+        "key_for_storage": base64.b64encode(stored_key).decode("ascii"),
     }
 
-def verify_shared_key(requester: str, enc_for_requester: str, stored_key: str) -> bool:
+def verify_shared_key(requester: str, key_for_requester: str, stored_key: str) -> bool:
     check_username(requester)
     private_key_path = KEYS_DIR / f"{requester}_private.pem"
     #check user name then create the .pem file
 
-    other_user_private_key = RSA.import_key(private_key_path.read_bytes())
-    key_for_recipient = base64.b64decode(enc_for_requester.strip())
+    requester_private_key = RSA.import_key(private_key_path.read_bytes())
+    requester_encrypted_key = base64.b64decode(key_for_requester.strip())
 
-    cipher = PKCS1_OAEP.new(other_user_private_key)
-    decrypted = cipher.decrypt(key_for_recipient)
+    cipher = PKCS1_OAEP.new(requester_private_key)
+    decrypted = cipher.decrypt(requester_encrypted_key)
 
     expected_key = decrypt_aes_ctr(base64.b64decode(stored_key), MASTER_KEY_AES)
     return hmac.compare_digest(decrypted, expected_key)
