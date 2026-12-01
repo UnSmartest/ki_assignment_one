@@ -4,6 +4,7 @@ import path from "node:path";
 import Busboy from "busboy";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createAuthRoutes, requireAuth, getSessionUser } from "./auth.js";
 
 const userDbPath = "./data/userDB.json";
 const viewRequestsPath = "./data/viewRequests.json";
@@ -87,7 +88,19 @@ function runPython(args, input = "") {
 // Saves are queued so two sections saved at the same time can't collide
 let saveQueue = Promise.resolve();
 
+// Authentication (passwords, sessions, /sign-up /sign-in /logout /me) lives in auth.js
+const auth = createAuthRoutes({ readJson, writeJson, runPython, userDbPath, usernameRe: USERNAME_RE });
+
+// Interim rule: own data, or an accepted request (key check comes with the key-sharing fix)
+function canAccessOwner(me, owner) {
+    if (me === owner) return true;
+    return (readJson(viewRequestsPath).requests || []).some(
+        r => r.requester === me && r.recipient === owner && r.status === "accepted");
+}
+
 const server = http.createServer((req, res) => {
+    if (auth.handle(req, res)) return;   // /sign-up /sign-in /logout /me
+
     // Static
     if (req.method === "GET" && req.url === "/style.css") {
         res.writeHead(200, { "Content-Type": "text/css" });
@@ -117,17 +130,20 @@ const server = http.createServer((req, res) => {
         return;
     }
     if(req.method === "GET" && req.url === "/document-upload"){
+        if (!getSessionUser(req)) { res.writeHead(302, { Location: "/sign-in" }); res.end(); return; }
         res.writeHead(200, {"Content-Type": "text/html"});
         fs.createReadStream(documentPath).pipe(res);
         return;
     }
-    if(req.method === "GET" && req.url === "/users"){ 
+    if(req.method === "GET" && req.url === "/users"){
+        const me = requireAuth(req, res); if (!me) return;
         const names = (readJson(userDbPath).users || []).map(u => ({ usernameText: u.usernameText }));
         res.writeHead(200, {"Content-Type": "application/json"});
         res.end(JSON.stringify({ users: names }));
         return;
     }
     if(req.method === "POST" && req.url === "/view-requests"){ //add into viewRequests.json
+        const me = requireAuth(req, res); if (!me) return;
         let body = "";
         req.on("data",chunk =>{
             body += chunk.toString();
@@ -135,7 +151,7 @@ const server = http.createServer((req, res) => {
         req.on("end", () => {
             try {
                 const payload = JSON.parse(body);
-                const requester = payload.requester;
+                const requester = me;
                 const recipient = payload.recipient;
 
                 if( !requester || !recipient || !USERNAME_RE.test(requester) || !USERNAME_RE.test(recipient)){
@@ -197,8 +213,9 @@ const server = http.createServer((req, res) => {
         return;
     }
     if (req.method === "GET" && req.url.startsWith("/view-requests")){ //read from viewRequests.json
+        const me = requireAuth(req, res); if (!me) return;
         const url = new URL(req.url, "http://localhost");
-        const recipient = url.searchParams.get("recipient");
+        const recipient = me;
         if(!recipient || !USERNAME_RE.test(recipient)){
             res.writeHead(400, {"Content-Type":"application/json"});
             res.end(JSON.stringify({error:"Invalid recipient"}));
@@ -220,6 +237,7 @@ const server = http.createServer((req, res) => {
         return;
     }
     if(req.method === "POST" && req.url === "/accept-view-request"){ //change req status to accepted
+        const me = requireAuth(req, res); if (!me) return;
         let body = "";
 
         req.on("data", chunk => {
@@ -229,7 +247,8 @@ const server = http.createServer((req, res) => {
         req.on("end", async() => {
             try{
                 const payload = JSON.parse(body);
-                const {requestID, recipient} = payload;
+                const {requestID} = payload;
+                const recipient = me;
 
                 if(!requestID || !recipient || !USERNAME_RE.test(recipient)){
                     res.writeHead(400, {"Content-Type": "application/json"});
@@ -293,6 +312,7 @@ const server = http.createServer((req, res) => {
         return;
     }
     if(req.method === "POST" && req.url === '/deny-view-request'){ // view request denied
+        const me = requireAuth(req, res); if (!me) return;
         let body = "";
         req.on("data", chunk => {
             body += chunk.toString();
@@ -300,7 +320,8 @@ const server = http.createServer((req, res) => {
         req.on("end", () => {
             try{
                 const payload = JSON.parse(body);
-                const { requestID, recipient } = payload;
+                const { requestID } = payload;
+                const recipient = me;
                 if(!requestID || !recipient || !USERNAME_RE.test(recipient)){
                     res.writeHead(400, {"Content-Type": "application/json"});
                     res.end(JSON.stringify({error:"Invalid request data"}));
@@ -341,8 +362,9 @@ const server = http.createServer((req, res) => {
     }
     // List accepted requests for a requester
     if (req.method === "GET" && req.url.startsWith("/shared-keys")) {
+        const me = requireAuth(req, res); if (!me) return;
         const url = new URL(req.url, "http://localhost");
-        const requester = url.searchParams.get("requester");
+        const requester = me;
         if (!requester || !USERNAME_RE.test(requester)) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: "Invalid requester" }));
@@ -364,11 +386,13 @@ const server = http.createServer((req, res) => {
 
     // Verify pasted shared key and return owner's decrypted data + file list
     if (req.method === "POST" && req.url === "/verify-shared-key") {
+        const me = requireAuth(req, res); if (!me) return;
         let body = "";
         req.on("data", chunk => { body += chunk.toString(); });
         req.on("end", async () => {
             try {
-                const { requester, owner, sharedKey } = JSON.parse(body);
+                const { owner, sharedKey } = JSON.parse(body);
+                const requester = me;
                 if (!requester || !owner || !sharedKey ||
                     !USERNAME_RE.test(requester) || !USERNAME_RE.test(owner)) {
                     res.writeHead(400, { "Content-Type": "application/json" });
@@ -420,86 +444,16 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
-    // Sign up (password is stored AES-encrypted, never in plaintext)
-    if(req.method === "POST" && req.url === "/sign-up"){ 
-        let body = "";
-        req.on("data", (chunk) => { body += chunk.toString(); });
-        req.on("end", async () => {
-            try{
-                const formData = new URLSearchParams(body);
-                const usernameText = formData.get("usernameText") || "";
-                const passwordText = formData.get("passwordText") || "";
-
-                if (!USERNAME_RE.test(usernameText) || !passwordText) {
-                    res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Username may only contain letters, numbers, _ and - (max 32)" }));
-                    return;
-                }
-                if (hasUser(readJson(userDbPath), usernameText)) {
-                    res.writeHead(409, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Username already exists" }));
-                    return;
-                }
-
-                const passwordEnc = (await runPython(["py_files/crypto_user.py", "encrypt_password", usernameText], passwordText)).trim();
-                const publickey = (await runPython(["py_files/crypto_user.py", "generate_keypair", usernameText])).trim(); //add public key
-
-                const dbData = readJson(userDbPath);   // re-read: file may have changed while python ran
-                if (!dbData.users) dbData.users = [];
-                if (hasUser(dbData, usernameText)) {
-                    res.writeHead(409, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Username already exists" }));
-                    return;
-                }
-                dbData.users.push({ usernameText, passwordEnc, publickey });
-                writeJson(userDbPath, dbData);
-
-                res.writeHead(201, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ success: true }));
-            } catch (error) {
-                console.error(`[PY ERR]: ${error.message}`);
-                res.writeHead(400, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "Invalid request"}));
-            }
-        });
-        return;
-    }
-
-    // Sign in (python decrypts the stored password and logs it as a Decryption)
-    if(req.method === "POST" && req.url === "/sign-in"){
-        let body = "";
-        req.on("data", (chunk) => { body += chunk.toString(); });
-        req.on("end", async () => {
-            const formData = new URLSearchParams(body);
-            const usernameText = formData.get("usernameText") || "";
-            const passwordText = formData.get("passwordText") || "";
-            const user = (readJson(userDbPath).users || []).find(u => u.usernameText === usernameText);
-            if (!user) {
-                res.writeHead(404, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "username doesn't exist" }));
-                return;
-            }
-            try {
-                const out = await runPython(["py_files/crypto_user.py", "check_password", usernameText, user.passwordEnc], passwordText);
-                if (out.trim() === "OK") {
-                    res.writeHead(200, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ success: true }));
-                } else {
-                    res.writeHead(401, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "password is incorrect" }));
-                }
-            } catch (e) {
-                console.error(`[PY ERR]: ${e.message}`);
-                res.writeHead(500, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "sign in failed" }));
-            }
-        });
-        return;
-    }
-
     // Get user registration data (decrypted via python)
     if(req.method === "GET" && req.url.startsWith("/user-data/")){
-        const username = decodeURIComponent(req.url.split("/user-data/")[1]);
+        const me = requireAuth(req, res); if (!me) return;
+        let username;
+        try { username = decodeURIComponent(req.url.split("/user-data/")[1]); } catch { username = null; }
+        if (username !== me) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Forbidden" }));
+            return;
+        }
         const py = spawn("python", ["py_files/crypto_user.py", "decrypt_user", username, "AES"]);
         let out = "";
         let err = "";
@@ -520,12 +474,14 @@ const server = http.createServer((req, res) => {
 
     // Save user registration data per section (encrypted with AES, DES and RC4; no plaintext copy is kept)
     if(req.method === "POST" && req.url === "/save-user-data"){
+        const me = requireAuth(req, res); if (!me) return;
         let body = "";
         req.on("data", (chunk) => { body += chunk.toString(); });
         req.on("end", () => {
             let payload;
             try { payload = JSON.parse(body); } catch { payload = null; }
-            const { username, section, data } = payload || {};
+            const { section, data } = payload || {};
+            const username = me;
             if (!username || !section || !data || typeof data !== "object") {
                 res.writeHead(400, { "Content-Type": "application/json" });
                 res.end(JSON.stringify({ error: "Invalid data" }));
@@ -550,6 +506,7 @@ const server = http.createServer((req, res) => {
     // View file: /view-file/<username>/<filename>
     // python decrypts the AES copy AND writes the "Decryption" line to crypto_log.txt / crypto_state.txt
     if(req.method === "GET" && req.url.startsWith("/view-file/")){
+        const me = requireAuth(req, res); if (!me) return;
         let username, filename;
         try {
             [username, filename] = req.url.split("?")[0].split("/view-file/")[1].split("/").map(decodeURIComponent);
@@ -557,6 +514,12 @@ const server = http.createServer((req, res) => {
         if (!username || !filename) {
             res.writeHead(400);
             res.end("Bad request");
+            return;
+        }
+
+        if (!canAccessOwner(me, username)) {      // `username` here is the file's owner
+            res.writeHead(403);
+            res.end("Forbidden");
             return;
         }
 
@@ -597,9 +560,11 @@ const server = http.createServer((req, res) => {
     // The page sends username + field BEFORE the file, so they are known when the file arrives.
     // We answer only AFTER the file is fully written AND encrypted.
     if(req.method === "POST" && req.url === "/upload-file"){
+        const me = requireAuth(req, res);
+        if (!me) { req.resume(); return; }
+        const username = me;                      // never trust a username sent by the browser
         const busboy = Busboy({headers: req.headers});
         let uploadedFilename = null;
-        let username = null;
         let field = null;
         const pending = [];
 
@@ -610,7 +575,6 @@ const server = http.createServer((req, res) => {
         };
 
         busboy.on("field", (name, val) => {
-            if (name === "username") username = val;
             if (name === "field") field = val;
         });
 

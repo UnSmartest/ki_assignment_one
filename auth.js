@@ -1,0 +1,207 @@
+// these are authentication utilities for server.js that implements:
+// - password hashing (scrypt + per-user random salt)
+// - server-side sessions (random ID in an HttpOnly cookie)
+// - login throttling
+// - routes: POST /sign-up, POST /sign-in, POST /logout, GET /me
+
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+
+// ---------------------------------------------------------------- passwords
+export function hashPassword(password) {
+    const salt = randomBytes(16);
+    const hash = scryptSync(password, salt, 32);
+    return `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+}
+
+export function verifyPasswordHash(stored, password) {
+    const [alg, saltB64, hashB64] = String(stored).split("$");
+    if (alg !== "scrypt" || !saltB64 || !hashB64) return false;
+    const expected = Buffer.from(hashB64, "base64");
+    const actual = scryptSync(password, Buffer.from(saltB64, "base64"), expected.length);
+    return timingSafeEqual(actual, expected);
+}
+
+// Used for unknown usernames so "no such user" and "wrong password" take the same time
+const DUMMY_HASH = hashPassword("dummy-password");
+
+// SESSIONS
+const SESSION_COOKIE = "sid";
+const SESSION_TTL_MS = 30 * 60 * 1000; // 30 min, renewed on every request
+const sessions = new Map(); // session id -> { username, expires }
+
+function createSession(username) {
+    const sid = randomBytes(32).toString("hex"); // 256 random bits
+    sessions.set(sid, { username, expires: Date.now() + SESSION_TTL_MS });
+    return sid;
+}
+
+function parseCookies(req) {
+    const out = {};
+    for (const part of (req.headers.cookie || "").split(";")) {
+        const i = part.indexOf("=");
+        if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    }
+    return out;
+}
+
+function setSessionCookie(res, value, maxAgeSec = SESSION_TTL_MS / 1000) {
+    res.setHeader("Set-Cookie",
+        `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}`);
+}
+
+export function getSessionUser(req) {
+    const sid = parseCookies(req)[SESSION_COOKIE];
+    const s = sid && sessions.get(sid);
+    if (!s) return null;
+    if (s.expires < Date.now()) { sessions.delete(sid); return null; }
+    s.expires = Date.now() + SESSION_TTL_MS;
+    return s.username;
+}
+
+// Returns the logged-in username
+export function requireAuth(req, res) {
+    const user = getSessionUser(req);
+    if (!user) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Not authenticated" }));
+        return null;
+    }
+    return user;
+}
+
+// LOGIN THROTTLING
+const MAX_FAILS = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const fails = new Map();
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [sid, s] of sessions) if (s.expires < now) sessions.delete(sid);
+    for (const [k, f] of fails) if (f.until && f.until < now) fails.delete(k);
+}, 60 * 1000).unref();
+
+// ROUTES
+export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, usernameRe }) {
+    const send = (res, code, obj) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(obj));
+    };
+
+    const withBody = (req, res, onBody) => {
+        let body = "", tooBig = false;
+        req.on("data", chunk => {
+            body += chunk;
+            if (body.length > 10_000 && !tooBig) {
+                tooBig = true;
+                send(res, 413, { error: "Body too large" });
+                req.destroy();
+            }
+        });
+        req.on("end", async () => {
+            if (tooBig) return;
+            try { await onBody(body); }
+            catch (e) {
+                console.error(`[AUTH ERR]: ${e.message}`);
+                if (!res.headersSent) send(res, 500, { error: "Request failed" });
+            }
+        });
+    };
+
+    const hasUser = (db, name) => (db.users || []).some(u => u.usernameText === name);
+
+    async function signUp(body, res) {
+        const form = new URLSearchParams(body);
+        const usernameText = form.get("usernameText") || "";
+        const passwordText = form.get("passwordText") || "";
+
+        if (!usernameRe.test(usernameText) || !passwordText) {
+            return send(res, 400, { error: "Username may only contain letters, numbers, _ and - (max 32)" });
+        }
+        if (hasUser(readJson(userDbPath), usernameText)) {
+            return send(res, 409, { error: "Username already exists" });
+        }
+
+        const passwordHash = hashPassword(passwordText);
+        const publickey = (await runPython(["py_files/crypto_user.py", "generate_keypair", usernameText])).trim();
+
+        const db = readJson(userDbPath); // re-read bc file may have changed while python ran
+        if (!db.users) db.users = [];
+        if (hasUser(db, usernameText)) {
+            return send(res, 409, { error: "Username already exists" });
+        }
+        db.users.push({ usernameText, passwordHash, publickey });
+        writeJson(userDbPath, db);
+
+        setSessionCookie(res, createSession(usernameText));
+        send(res, 201, { success: true });
+    }
+
+    async function signIn(body, req, res) {
+        const form = new URLSearchParams(body);
+        const usernameText = form.get("usernameText") || "";
+        const passwordText = form.get("passwordText") || "";
+
+        const key = `${req.socket.remoteAddress}|${usernameText}`;
+        const f = fails.get(key);
+        if (f && f.until && f.until > Date.now()) {
+            return send(res, 429, { error: "Too many attempts. Try again later." });
+        }
+        const bad = () => {
+            const cur = fails.get(key) || { count: 0, until: 0 };
+            cur.count += 1;
+            if (cur.count >= MAX_FAILS) { cur.until = Date.now() + LOCK_MS; cur.count = 0; }
+            fails.set(key, cur);
+            send(res, 401, { error: "Invalid username or password" });  
+        };
+
+        const db = readJson(userDbPath);
+        const user = (db.users || []).find(u => u.usernameText === usernameText);
+        if (!user) { verifyPasswordHash(DUMMY_HASH, passwordText); return bad(); }
+
+        let ok = false;
+        if (user.passwordHash) {
+            ok = verifyPasswordHash(user.passwordHash, passwordText);
+        } else if (user.passwordEnc) {
+            // legacy account (old reversible encryption): verify once, then upgrade to a hash
+            const out = await runPython(
+                ["py_files/crypto_user.py", "check_password", usernameText, user.passwordEnc], passwordText);
+            ok = out.trim() === "OK";
+            if (ok) {
+                user.passwordHash = hashPassword(passwordText);
+                delete user.passwordEnc;
+                writeJson(userDbPath, db);
+            }
+        }
+        if (!ok) return bad();
+
+        fails.delete(key);
+        setSessionCookie(res, createSession(usernameText));
+        send(res, 200, { success: true });
+    }
+
+    function handle(req, res) {
+        if (req.method === "GET" && req.url === "/me") {
+            const me = requireAuth(req, res);
+            if (me) send(res, 200, { username: me });
+            return true;
+        }
+        if (req.method === "POST" && req.url === "/logout") {
+            const sid = parseCookies(req)[SESSION_COOKIE];
+            if (sid) sessions.delete(sid);
+            setSessionCookie(res, "", 0);
+            send(res, 200, { success: true });
+            return true;
+        }
+        if (req.method === "POST" && req.url === "/sign-up") {
+            withBody(req, res, body => signUp(body, res));
+            return true;
+        }
+        if (req.method === "POST" && req.url === "/sign-in") {
+            withBody(req, res, body => signIn(body, req, res));
+            return true;
+        }
+        return false;
+    }
+
+    return { handle };
+}

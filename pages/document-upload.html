@@ -544,6 +544,17 @@
         window.location.replace("/sign-in");
       }
 
+      // If the server session is gone/expired, send the user back to sign-in
+      const _fetch = window.fetch;
+      window.fetch = async (...args) => {
+        const r = await _fetch(...args);
+        if (r.status === 401) { sessionStorage.clear(); window.location.replace("/sign-in"); }
+        return r;
+      };
+      _fetch("/me").then(r => r.ok ? r.json() : null).then(d => {
+        if (!d || d.username !== activeUser) { sessionStorage.clear(); window.location.replace("/sign-in"); }
+      });
+
       const tabBtns = document.querySelectorAll(".tab-btn");
       const tabContents = document.querySelectorAll(".tab-content");
       tabBtns.forEach((btn) => {
@@ -1179,7 +1190,8 @@
         }
       }
 
-      function logout() {
+      async function logout() {
+        await fetch("/logout", { method: "POST" });
         sessionStorage.clear();
         window.location.replace("/");
       }

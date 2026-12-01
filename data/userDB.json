@@ -31,6 +31,16 @@
     {
       "usernameText": "1",
       "passwordEnc": "Fi/xCsNkH4jN"
+    },
+    {
+      "usernameText": "jackinthebox",
+      "passwordHash": "scrypt$07C4BwSkkKOxjGRlZFc37g==$xdV0wB/wjBOiljHnfV8FMPAdFY0TbHZ2lBJg/8SeP4Q=",
+      "publickey": "-----BEGIN PUBLIC KEY-----\r\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvBbZvT67yBIHokY8KFxN\r\nfAgmTvbUpwLLluI5oJYnM3RpkOIHtbU3h0C/6DUj4dDOySyDI9XgDRUb4jbBCJBD\r\ndnJRaWMP3Kbo8D5p7hMtVag5tByAzuE4FYEFl/El5F1W4CrGD6NftaiVg4ZwTdqz\r\nFm+Iyo7RtAjWdyZlnc0PMESwRwDONmerRC86XPv8uOQyXEsDjqZrDikzMFQBl9sx\r\nuTJdm1sgKkwFIrIZJa/Teag7ysMaU9XGNDQ7YpfRB3Fu1QyijmDfLsoVUxMmJV9Z\r\nDvsH+yJerFHY26xO00i0ATK5or2TtKEgIBuIfxodH09oaYrLGW1zkRzypKZf8/X+\r\nawIDAQAB\r\n-----END PUBLIC KEY-----"
+    },
+    {
+      "usernameText": "accounta",
+      "passwordHash": "scrypt$h7637K0jRZAAj95BweLw9Q==$kKTLYJOA2yo1Hkk47FXwff/iu7IBb5VTA+/42/xg/O4=",
+      "publickey": "-----BEGIN PUBLIC KEY-----\r\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsglqMffYC9z3GfBnQOEG\r\nHu0R1SUeHGYcUpKtTS7dAMXf1XnzUuH0bhHELqPdGsR0MUqn7o8wdlBku5mD65C4\r\nkQVHVSzqdI8EM1CrahVYaknFSwu3T02GCig3ibYcJ5gt5SInG19kXr48LSsaR7eJ\r\nfYJUKKASbLOMyZ0yddOwZAArk0bAkMYgA1Mnd8jJHfazxfRqwNenDB0jfTe8KES/\r\nF3fB1nNl2PaKqeF5nZs1qdk06eISubAqvZhJVGbABNgNkGF/AEOs9PpzMzdyQ170\r\ns2ku9YYss8iFY2v8uRf4ujH8/8154YamzwIodXoOrbE1fyyesVq9QpqGQJYr0doL\r\nWQIDAQAB\r\n-----END PUBLIC KEY-----"
     }
   ]
 }

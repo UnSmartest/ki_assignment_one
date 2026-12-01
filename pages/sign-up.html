@@ -85,24 +85,6 @@
                 return;
             }
 
-            try {
-                const response = await fetch("/users", {
-                    method: "GET"
-                });
-                const result = await response.json();
-                
-                if (result.users) {
-                    for(let i = 0 ; i < result.users.length ; i++){
-                        if(result.users[i].usernameText === userText){
-                            msgDiv.textContent = "Username already exists!";
-                            return;
-                        }
-                    }
-                }
-            } catch (error) {
-                console.log(error);
-            }
-
             const userData = new FormData(form);
             try {
                 const response = await fetch("/sign-up", {
