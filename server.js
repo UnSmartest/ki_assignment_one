@@ -91,12 +91,28 @@ let saveQueue = Promise.resolve();
 // Authentication (passwords, sessions, /sign-up /sign-in /logout /me) lives in auth.js
 const auth = createAuthRoutes({ readJson, writeJson, runPython, userDbPath, usernameRe: USERNAME_RE });
 
-// Interim rule: own data, or an accepted request (key check comes with the key-sharing fix)
-function canAccessOwner(me, owner) {
-    if (me === owner) return true;
-    return (readJson(viewRequestsPath).requests || []).some(
-        r => r.requester === me && r.recipient === owner && r.status === "accepted");
+const VERIFIED_ACCESS_TTL_MS = 15 * 60 * 1000;
+const verifiedAccess = new Map();
+
+function grantVerifiedAccess(me, owner) {
+    verifiedAccess.set(`${me}|${owner}`, Date.now() + VERIFIED_ACCESS_TTL_MS);
 }
+
+function hasVerifiedAccess(me, owner) {
+    const key = `${me}|${owner}`;
+    const expires = verifiedAccess.get(key);
+    if (!expires) return false;
+    if (expires <= Date.now()) {
+        verifiedAccess.delete(key);
+        return false;
+    }
+    return true;
+}
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [key, expires] of verifiedAccess) if (expires <= now) verifiedAccess.delete(key);
+}, 60 * 1000).unref();
 
 const server = http.createServer((req, res) => {
     if (auth.handle(req, res)) return;   // /sign-up /sign-in /logout /me
@@ -230,7 +246,7 @@ const server = http.createServer((req, res) => {
         }
 
         const requestDB = readJson(viewRequestsPath);
-        const incomingRequests = (requestDB.requests || []).filter(request => request.recipient === recipient).map(({ keyForStorage, ...safeRequest }) => safeRequest);
+        const incomingRequests = (requestDB.requests || []).filter(request => request.recipient === recipient).map(({ keyForStorage, keyForRecipient, ...safeRequest }) => safeRequest);
 
         res.writeHead(200, {"Content-Type":"application/json"});
         res.end(JSON.stringify({requests:incomingRequests}));
@@ -300,8 +316,7 @@ const server = http.createServer((req, res) => {
                 res.writeHead(200, {"Content-Type":"application/json"});
                 res.end(JSON.stringify({
                     success: true,
-                    message: "Request accepted",
-                    sharedKey: key_for_requester
+                    message: "Request accepted"
                 }));
             } catch (error) {
                 console.error(error);
@@ -377,6 +392,7 @@ const server = http.createServer((req, res) => {
             .map(r => ({
                 id: r.id,
                 owner: r.recipient,
+                hasKey: Boolean(r.keyForRecipient)
             }));
 
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -393,7 +409,7 @@ const server = http.createServer((req, res) => {
             try {
                 const { owner, sharedKey } = JSON.parse(body);
                 const requester = me;
-                if (!requester || !owner || !sharedKey ||
+                if (!requester || !owner ||
                     !USERNAME_RE.test(requester) || !USERNAME_RE.test(owner)) {
                     res.writeHead(400, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ error: "Invalid input" }));
@@ -405,16 +421,18 @@ const server = http.createServer((req, res) => {
                     r => r.requester === requester && r.recipient === owner && r.status === "accepted"
                 );
 
-                if (!acceptedReq || !acceptedReq.keyForStorage) {
+                if (!acceptedReq || !acceptedReq.keyForStorage || !acceptedReq.keyForRecipient) {
                     res.writeHead(403, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ error: "No accepted request found" }));
                     return;
                 }
 
+                const keyToVerify = (sharedKey && String(sharedKey).trim()) || acceptedReq.keyForRecipient;
+
                 // Verify RSA decryption matches stored AES key
                 const check = await runPython(
                     ["py_files/crypto_user.py", "verify_shared_key", requester, acceptedReq.keyForStorage],
-                    sharedKey.trim()
+                    keyToVerify
                 );
 
                 if (check.trim() !== "OK") {
@@ -422,6 +440,8 @@ const server = http.createServer((req, res) => {
                     res.end(JSON.stringify({ error: "Invalid shared key" }));
                     return;
                 }
+
+                grantVerifiedAccess(requester, owner);
 
                 // Key is valid -> decrypt owner's registration sections
                 let userData = { sections: {} };
@@ -517,7 +537,7 @@ const server = http.createServer((req, res) => {
             return;
         }
 
-        if (!canAccessOwner(me, username)) {      // `username` here is the file's owner
+        if (me !== username && !hasVerifiedAccess(me, username)) {
             res.writeHead(403);
             res.end("Forbidden");
             return;

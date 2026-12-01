@@ -684,3 +684,29 @@
 [2026-12-01 20:44:32] Type: Encryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.914008s
 [2026-12-01 20:44:32] Type: Encryption | Method: DES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.913859s
 [2026-12-01 20:44:56] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.004927s
+[2026-12-02 02:11:14] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 1.619520s
+[2026-12-02 02:11:42] Type: Decryption | Method: AES | File: ease_password | Size: 4 bytes | Time: 0.003087s
+[2026-12-02 02:11:42] Type: Decryption | Method: AES | File: ease_personal | Size: 307 bytes | Time: 0.004056s
+[2026-12-02 02:11:42] Type: Decryption | Method: AES | File: ease_academic | Size: 273 bytes | Time: 0.000075s
+[2026-12-02 02:11:42] Type: Decryption | Method: AES | File: ease_parent | Size: 283 bytes | Time: 0.000054s
+[2026-12-02 02:11:42] Type: Decryption | Method: AES | File: ease_documents | Size: 414 bytes | Time: 0.000043s
+[2026-12-02 02:12:56] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003259s
+[2026-12-02 02:15:53] Type: Decryption | Method: AES | File: ease_personal | Size: 307 bytes | Time: 0.003678s
+[2026-12-02 02:15:53] Type: Decryption | Method: AES | File: ease_academic | Size: 273 bytes | Time: 0.000058s
+[2026-12-02 02:15:53] Type: Decryption | Method: AES | File: ease_parent | Size: 283 bytes | Time: 0.000035s
+[2026-12-02 02:15:53] Type: Decryption | Method: AES | File: ease_documents | Size: 414 bytes | Time: 0.000028s
+[2026-12-02 02:16:02] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003174s
+[2026-12-02 02:20:18] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003257s
+[2026-12-02 02:20:33] Type: Decryption | Method: AES | File: ease_personal | Size: 307 bytes | Time: 0.003480s
+[2026-12-02 02:20:33] Type: Decryption | Method: AES | File: ease_academic | Size: 273 bytes | Time: 0.000053s
+[2026-12-02 02:20:33] Type: Decryption | Method: AES | File: ease_parent | Size: 283 bytes | Time: 0.000094s
+[2026-12-02 02:20:33] Type: Decryption | Method: AES | File: ease_documents | Size: 414 bytes | Time: 0.000032s
+[2026-12-02 02:20:35] Type: Decryption | Method: AES | File: ease:Screenshot 2026-02-20 210511.png | Size: 1005583 bytes | Time: 0.005462s
+[2026-12-02 02:37:54] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003553s
+[2026-12-02 02:38:19] Type: Decryption | Method: AES | File: ease_personal | Size: 307 bytes | Time: 0.004238s
+[2026-12-02 02:38:19] Type: Decryption | Method: AES | File: ease_academic | Size: 273 bytes | Time: 0.000074s
+[2026-12-02 02:38:19] Type: Decryption | Method: AES | File: ease_parent | Size: 283 bytes | Time: 0.000051s
+[2026-12-02 02:38:19] Type: Decryption | Method: AES | File: ease_documents | Size: 414 bytes | Time: 0.000025s
+[2026-12-02 02:38:21] Type: Decryption | Method: AES | File: ease:Screenshot 2026-02-20 210511.png | Size: 1005583 bytes | Time: 0.004262s
+[2026-12-02 02:39:13] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003053s
+[2026-12-02 02:40:01] Type: Decryption | Method: AES | File: jackinthebox_personal | Size: 339 bytes | Time: 0.003473s

@@ -729,28 +729,18 @@
             rightControls.style.gap = "8px";
             rightControls.style.alignItems = "center";
 
-            const keyInput = document.createElement("input");
-            keyInput.type = "text";
-            keyInput.placeholder = "Paste shared key here...";
-            keyInput.style.padding = "7px";
-            keyInput.style.width = "260px";
-
             const viewDocsBtn = document.createElement("button");
             viewDocsBtn.type = "button";
             viewDocsBtn.className = "view-btn";
             viewDocsBtn.style.padding = "8px 14px";
             viewDocsBtn.textContent = "View";
+            viewDocsBtn.disabled = !reqItem.hasKey;
 
             viewDocsBtn.addEventListener("click", () => {
-              const pastedKey = keyInput.value.trim();
-              if (!pastedKey) {
-                alert("enter the shared ke.");
-                return;
-              }
-              verifyAndViewUserDocs(reqItem.owner, pastedKey);
+              verifyAndViewUserDocs(reqItem.owner);
             });
 
-            rightControls.append(keyInput, viewDocsBtn);
+            rightControls.append(viewDocsBtn);
             item.append(ownerLabel, rightControls);
             list.appendChild(item);
           });
@@ -763,17 +753,12 @@
         }
       }
 
-      async function verifyAndViewUserDocs(owner, sharedKey) {
+      async function verifyAndViewUserDocs(owner) {
         try {
-          //send the shared key
           const response = await fetch("/verify-shared-key", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              requester: activeUser,
-              owner,
-              sharedKey
-            })
+            body: JSON.stringify({ owner })
           });
 
           const data = await response.json();
@@ -880,13 +865,8 @@
 
 
                   ${
-                      request.status === "accepted" && request.keyForRecipient
-                      ? `
-                          <div class="encrypted-key-section">
-                              <div class="encrypted-key-text">${request.keyForRecipient}</div>
-                              <button type="button" class="copy-key-btn" onclick="navigator.clipboard.writeText('${request.keyForRecipient}'); alert('Copied');">Copy Key</button>
-                          </div>
-                      `
+                      request.status === "accepted"
+                      ? `<span class="view-request-accepted">Access granted to ${request.requester}</span>`
                       : ""
                   }
                       
