@@ -1,126 +1,219 @@
-import http, { request } from "node:http";
-import fs, { write } from "node:fs";
-import path from "node:path"; 
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
 import Busboy from "busboy";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createAuthRoutes, requireAuth, getSessionUser } from "./auth.js";
+import { createAuthRoutes, requireAuth, getSessionUser, hashPassword } from "./auth.js";
+import { migrateLegacyUser } from "./migration.js";
+import { mimeForFilename } from "./serverCrypto.js";
 
 const userDbPath = "./data/userDB.json";
 const viewRequestsPath = "./data/viewRequests.json";
+const sectionsPath = "./data/sections.json";
+const filesPath = "./data/files.json";
 
 const signUpPath = "./pages/sign-up.html";
 const testPath = "./pages/test.html";
 const signInPath = "./pages/sign-in.html";
 const documentPath = "./pages/document-upload.html";
+const cryptoClientPath = "./pages/crypto-client.js";
+const keyStorePath = "./pages/key-store.js";
 
 const userUploadsFolder = "./user_uploads";
 const encryptedFolder = "./encrypted";
+const filesFolder = "./encrypted/files";
 const stylepath = "./pages/style.css";
+const SECTIONS = ["personal", "academic", "parent", "documents"];
 
-// Ensure dirs
-if (!fs.existsSync("./data")) fs.mkdirSync("./data");
-if (!fs.existsSync("./user_uploads")) fs.mkdirSync("./user_uploads");
-if (!fs.existsSync("./encrypted")) {
-    fs.mkdirSync("./encrypted");
-    fs.mkdirSync("./encrypted/AES");
-    fs.mkdirSync("./encrypted/DES");
-    fs.mkdirSync("./encrypted/RC4");
+function ensurePrivateDir(dir) {
+    fs.mkdirSync(dir, { recursive: true });
+    try { fs.chmodSync(dir, 0o700); } catch { }
 }
+
+function securePrivateFile(file) {
+    try {
+        if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+    } catch { }
+}
+
+ensurePrivateDir("./data");
+ensurePrivateDir("./data/key");
+ensurePrivateDir("./user_uploads");
+ensurePrivateDir("./encrypted");
+ensurePrivateDir("./encrypted/AES");
+ensurePrivateDir("./encrypted/DES");
+ensurePrivateDir("./encrypted/RC4");
+ensurePrivateDir(filesFolder);
+
 if (!fs.existsSync(userDbPath)) {
-    fs.writeFileSync(userDbPath, JSON.stringify({users: []}, null, 2));
+    fs.writeFileSync(userDbPath, JSON.stringify({ users: [] }, null, 2));
 }
-if (!fs.existsSync(viewRequestsPath)){
-    fs.writeFileSync(
-        viewRequestsPath,
-        JSON.stringify({ requests: [] }, null, 2)
-    );
+if (!fs.existsSync(viewRequestsPath)) {
+    fs.writeFileSync(viewRequestsPath, JSON.stringify({ requests: [] }, null, 2));
+}
+if (!fs.existsSync(sectionsPath)) {
+    fs.writeFileSync(sectionsPath, JSON.stringify({ sections: {} }, null, 2));
+}
+if (!fs.existsSync(filesPath)) {
+    fs.writeFileSync(filesPath, JSON.stringify({ files: [] }, null, 2));
+}
+
+function hardenDataPermissions() {
+    for (const dir of ["./data", "./data/key", "./user_uploads", "./encrypted", "./encrypted/AES", "./encrypted/DES", "./encrypted/RC4", filesFolder]) {
+        try { fs.chmodSync(dir, 0o700); } catch { }
+    }
+    for (const file of [userDbPath, viewRequestsPath, sectionsPath, filesPath]) {
+        securePrivateFile(file);
+    }
+    for (const dir of ["./data/key", "./data", filesFolder]) {
+        if (!fs.existsSync(dir)) continue;
+        for (const name of fs.readdirSync(dir)) {
+            const target = path.join(dir, name);
+            try {
+                if (fs.statSync(target).isFile()) fs.chmodSync(target, 0o600);
+            } catch { }
+        }
+    }
 }
 
 function readJson(file) {
     try {
         return JSON.parse(fs.readFileSync(file, "utf-8"));
     } catch {
-        return file === userDbPath ? {users: []} : {};
+        return file === userDbPath ? { users: [] } : {};
     }
 }
 
 function writeJson(file, data) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    securePrivateFile(file);
 }
 
-// Usernames end up in file names, so keep them simple
 const USERNAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const hasUser = (db, name) => (db.users || []).some(u => u.usernameText === name);
+const hasUser = (db, name) => (db.users || []).some(user => user.usernameText === name);
 
-// Run a python script, send `input` to its stdin (so secrets never show up in the command line)
 function runPython(args, input = "") {
     return new Promise((resolve, reject) => {
         const py = spawn("python", args);
         let out = "", err = "";
-        py.stdout.on("data", d => out += d);
-        py.stderr.on("data", d => err += d);
+        py.stdout.on("data", chunk => out += chunk);
+        py.stderr.on("data", chunk => err += chunk);
         py.on("error", reject);
         py.on("close", code => code === 0 ? resolve(out) : reject(new Error(err || out || `exit ${code}`)));
         py.stdin.end(input);
     });
 }
 
-// One-time migration: encrypt passwords left over from the old (plaintext) userDB.json
 {
     const db = readJson(userDbPath);
     let changed = false;
-    for (const u of db.users || []) {
-        if (u.passwordText === undefined) continue;
-        const r = spawnSync("python", ["py_files/crypto_user.py", "encrypt_password", u.usernameText],
-                            { input: u.passwordText, encoding: "utf-8" });
-        if (r.status === 0) {
-            u.passwordEnc = r.stdout.trim();
-            delete u.passwordText;
-            changed = true;
-        } else {
-            console.error(`[MIGRATE ERR] ${u.usernameText}: ${r.stderr || r.stdout}`);
-        }
+    for (const user of db.users || []) {
+        if (user.passwordText === undefined) continue;
+        user.passwordHash = hashPassword(user.passwordText);
+        delete user.passwordText;
+        changed = true;
     }
     if (changed) writeJson(userDbPath, db);
+    hardenDataPermissions();
 }
 
-// Saves are queued so two sections saved at the same time can't collide
-let saveQueue = Promise.resolve();
+const auth = createAuthRoutes({
+    readJson,
+    writeJson,
+    runPython,
+    userDbPath,
+    usernameRe: USERNAME_RE
+});
 
-// Authentication (passwords, sessions, /sign-up /sign-in /logout /me) lives in auth.js
-const auth = createAuthRoutes({ readJson, writeJson, runPython, userDbPath, usernameRe: USERNAME_RE });
-
-const VERIFIED_ACCESS_TTL_MS = 15 * 60 * 1000;
-const verifiedAccess = new Map();
-
-function grantVerifiedAccess(me, owner) {
-    verifiedAccess.set(`${me}|${owner}`, Date.now() + VERIFIED_ACCESS_TTL_MS);
+function sendJson(res, code, value) {
+    res.writeHead(code, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(value));
 }
 
-function hasVerifiedAccess(me, owner) {
-    const key = `${me}|${owner}`;
-    const expires = verifiedAccess.get(key);
-    if (!expires) return false;
-    if (expires <= Date.now()) {
-        verifiedAccess.delete(key);
-        return false;
-    }
-    return true;
+function readBody(req, limit = 2_000_000) {
+    return new Promise((resolve, reject) => {
+        let body = "";
+        let tooBig = false;
+        req.on("data", chunk => {
+            body += chunk;
+            if (body.length > limit) {
+                tooBig = true;
+                reject(new Error("Body too large"));
+                req.destroy();
+            }
+        });
+        req.on("end", () => {
+            if (!tooBig) resolve(body);
+        });
+        req.on("error", reject);
+    });
 }
 
-setInterval(() => {
-    const now = Date.now();
-    for (const [key, expires] of verifiedAccess) if (expires <= now) verifiedAccess.delete(key);
-}, 60 * 1000).unref();
+function findUser(username) {
+    return (readJson(userDbPath).users || []).find(user => user.usernameText === username);
+}
+
+function validVaultPayload(payload) {
+    const kdf = payload?.kdf || {};
+    const enc = payload?.encryptedPrivateKey || {};
+    return payload?.publicKeyJwk?.kty === "RSA" &&
+        typeof payload.authKey === "string" &&
+        payload.authKey.length >= 20 &&
+        enc.alg === "AES-GCM" &&
+        typeof enc.iv === "string" &&
+        typeof enc.ciphertext === "string" &&
+        kdf.kek && typeof kdf.kek.salt === "string" && Number(kdf.kek.iterations) >= 1000 &&
+        kdf.auth && typeof kdf.auth.salt === "string" && Number(kdf.auth.iterations) >= 1000;
+}
+
+function findFile(fileId) {
+    return (readJson(filesPath).files || []).find(file => file.id === fileId);
+}
+
+function acceptedRequestFor(me, owner) {
+    return (readJson(viewRequestsPath).requests || []).find(request =>
+        request.requester === me &&
+        request.recipient === owner &&
+        request.status === "accepted"
+    );
+}
+
+function wrappedFileKeyFor(request, fileId) {
+    return (request?.wrappedFileKeys || []).find(item => item.fileId === fileId);
+}
+
+function publicFileMeta(file, wrappedDek) {
+    return {
+        id: file.id,
+        owner: file.owner,
+        filename: file.filename,
+        field: file.field,
+        mime: file.mime,
+        size: file.size,
+        iv: file.iv,
+        wrappedDek,
+        alg: file.alg,
+        version: file.version
+    };
+}
 
 const server = http.createServer((req, res) => {
-    if (auth.handle(req, res)) return;   // /sign-up /sign-in /logout /me
+    if (auth.handle(req, res)) return;
 
-    // Static
     if (req.method === "GET" && req.url === "/style.css") {
         res.writeHead(200, { "Content-Type": "text/css" });
         fs.createReadStream(stylepath).pipe(res);
+        return;
+    }
+    if (req.method === "GET" && req.url === "/crypto-client.js") {
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        fs.createReadStream(cryptoClientPath).pipe(res);
+        return;
+    }
+    if (req.method === "GET" && req.url === "/key-store.js") {
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        fs.createReadStream(keyStorePath).pipe(res);
         return;
     }
     if (req.method === "GET" && req.url.startsWith("/img/")) {
@@ -129,508 +222,437 @@ const server = http.createServer((req, res) => {
         fs.createReadStream(imagePath).pipe(res);
         return;
     }
-    
-    if(req.method === "GET" && req.url === "/"){ 
-        res.writeHead(200, {"Content-Type": "text/html"});
+    if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200, { "Content-Type": "text/html" });
         fs.createReadStream(signUpPath).pipe(res);
         return;
     }
-    if(req.method === "GET" && req.url === "/test"){ 
-        res.writeHead(200, {"Content-Type": "text/html"});
+    if (req.method === "GET" && req.url === "/test") {
+        res.writeHead(200, { "Content-Type": "text/html" });
         fs.createReadStream(testPath).pipe(res);
         return;
     }
-    if(req.method === "GET" && req.url === "/sign-in"){ 
-        res.writeHead(200, {"Content-Type": "text/html"});
+    if (req.method === "GET" && req.url === "/sign-in") {
+        res.writeHead(200, { "Content-Type": "text/html" });
         fs.createReadStream(signInPath).pipe(res);
         return;
     }
-    if(req.method === "GET" && req.url === "/document-upload"){
-        if (!getSessionUser(req)) { res.writeHead(302, { Location: "/sign-in" }); res.end(); return; }
-        res.writeHead(200, {"Content-Type": "text/html"});
+    if (req.method === "GET" && req.url === "/document-upload") {
+        if (!getSessionUser(req)) {
+            res.writeHead(302, { Location: "/sign-in" });
+            res.end();
+            return;
+        }
+        res.writeHead(200, { "Content-Type": "text/html" });
         fs.createReadStream(documentPath).pipe(res);
         return;
     }
-    if(req.method === "GET" && req.url === "/users"){
-        const me = requireAuth(req, res); if (!me) return;
-        const names = (readJson(userDbPath).users || []).map(u => ({ usernameText: u.usernameText }));
-        res.writeHead(200, {"Content-Type": "application/json"});
-        res.end(JSON.stringify({ users: names }));
+    if (req.method === "GET" && req.url === "/users") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const names = (readJson(userDbPath).users || []).map(user => ({ usernameText: user.usernameText }));
+        sendJson(res, 200, { users: names });
         return;
     }
-    if(req.method === "POST" && req.url === "/view-requests"){ //add into viewRequests.json
-        const me = requireAuth(req, res); if (!me) return;
-        let body = "";
-        req.on("data",chunk =>{
-            body += chunk.toString();
-        });
-        req.on("end", () => {
+
+    if (req.method === "POST" && req.url === "/migrate-vault") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        readBody(req).then(async body => {
             try {
                 const payload = JSON.parse(body);
-                const requester = me;
-                const recipient = payload.recipient;
-
-                if( !requester || !recipient || !USERNAME_RE.test(requester) || !USERNAME_RE.test(recipient)){
-                    res.writeHead(400, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Invalid usernames"}));
+                if (!validVaultPayload(payload)) {
+                    sendJson(res, 400, { error: "Invalid vault data" });
+                    return;
+                }
+                const user = findUser(me);
+                if (!user) {
+                    sendJson(res, 404, { error: "User not found" });
+                    return;
+                }
+                if (user.encryptedPrivateKey) {
+                    sendJson(res, 409, { error: "Vault already set up" });
                     return;
                 }
 
-                if(requester === recipient){
-                    res.writeHead(400, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"how did u request ur own documents"}));
+                const migrated = await migrateLegacyUser({
+                    username: me,
+                    publicKeyJwk: payload.publicKeyJwk,
+                    paths: {
+                        dataDir: "./data",
+                        sectionsPath,
+                        filesPath,
+                        filesDir: filesFolder,
+                        encryptedDir: encryptedFolder,
+                        userUploadsDir: userUploadsFolder,
+                        keysDir: "./data/key",
+                        viewRequestsPath
+                    },
+                    readJson,
+                    writeJson,
+                    runPython
+                });
+
+                const db = readJson(userDbPath);
+                const freshUser = (db.users || []).find(item => item.usernameText === me);
+                if (freshUser) {
+                    freshUser.passwordHash = hashPassword(payload.authKey);
+                    freshUser.publicKeyJwk = payload.publicKeyJwk;
+                    freshUser.encryptedPrivateKey = payload.encryptedPrivateKey;
+                    freshUser.kdf = payload.kdf;
+                    freshUser.vaultVersion = 1;
+                    freshUser.migratedAt = new Date().toISOString();
+                    delete freshUser.passwordEnc;
+                    delete freshUser.publickey;
+                    writeJson(userDbPath, db);
+                }
+
+                sendJson(res, 200, { success: true, migrated });
+            } catch (error) {
+                console.error(`[MIGRATE ERR]: ${error.message}`);
+                sendJson(res, 500, { error: "Vault migration failed" });
+            }
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
+        return;
+    }
+
+    if (req.method === "POST" && req.url === "/view-requests") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        readBody(req).then(body => {
+            try {
+                const payload = JSON.parse(body);
+                const recipient = payload.recipient;
+                if (!recipient || !USERNAME_RE.test(recipient)) {
+                    sendJson(res, 400, { error: "Invalid usernames" });
+                    return;
+                }
+                if (me === recipient) {
+                    sendJson(res, 400, { error: "how did u request ur own documents" });
                     return;
                 }
 
                 const userDB = readJson(userDbPath);
-                if(!hasUser(userDB, requester) || !hasUser(userDB, recipient)){
-                    res.writeHead(404, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"User not found"}));
+                if (!hasUser(userDB, me) || !hasUser(userDB, recipient)) {
+                    sendJson(res, 404, { error: "User not found" });
                     return;
                 }
 
                 const requestDB = readJson(viewRequestsPath);
-                if(!Array.isArray(requestDB.requests)){
-                    requestDB.requests = [];
-                }
-
+                if (!Array.isArray(requestDB.requests)) requestDB.requests = [];
                 const alreadyRequested = requestDB.requests.some(request =>
-                    request.requester === requester &&
+                    request.requester === me &&
                     request.recipient === recipient &&
-                    (request.status === "pending"|| request.status === "accepted")
+                    (request.status === "pending" || request.status === "accepted")
                 );
-
-                if(alreadyRequested){
-                    res.writeHead(409, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Request already exist"}));
+                if (alreadyRequested) {
+                    sendJson(res, 409, { error: "Request already exist" });
                     return;
                 }
 
                 const newRequest = {
                     id: randomUUID(),
-                    requester,
+                    requester: me,
                     recipient,
-                    status:"pending"
+                    status: "pending"
                 };
-
                 requestDB.requests.push(newRequest);
                 writeJson(viewRequestsPath, requestDB);
-
-                res.writeHead(201, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({
-                    success: true,
-                    request: newRequest
-                }));
-            } catch (error) {
-                res.writeHead(400, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({error:"Invalid request body"}));
+                sendJson(res, 201, { success: true, request: newRequest });
+            } catch {
+                sendJson(res, 400, { error: "Invalid request body" });
             }
-        });
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
         return;
     }
-    if (req.method === "GET" && req.url.startsWith("/view-requests")){ //read from viewRequests.json
-        const me = requireAuth(req, res); if (!me) return;
-        const url = new URL(req.url, "http://localhost");
-        const recipient = me;
-        if(!recipient || !USERNAME_RE.test(recipient)){
-            res.writeHead(400, {"Content-Type":"application/json"});
-            res.end(JSON.stringify({error:"Invalid recipient"}));
+
+    if (req.method === "GET" && req.url.startsWith("/view-requests")) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        if (!hasUser(readJson(userDbPath), me)) {
+            sendJson(res, 404, { error: "User not found" });
             return;
         }
 
         const userDB = readJson(userDbPath);
-        if(!hasUser(userDB, recipient)){
-            res.writeHead(404, {"Content-Type":"application/json"});
-            res.end(JSON.stringify({error:"User not found"}));
-            return;
-        }
-
-        const requestDB = readJson(viewRequestsPath);
-        const incomingRequests = (requestDB.requests || []).filter(request => request.recipient === recipient).map(({ keyForStorage, keyForRecipient, ...safeRequest }) => safeRequest);
-
-        res.writeHead(200, {"Content-Type":"application/json"});
-        res.end(JSON.stringify({requests:incomingRequests}));
-        return;
-    }
-    if(req.method === "POST" && req.url === "/accept-view-request"){ //change req status to accepted
-        const me = requireAuth(req, res); if (!me) return;
-        let body = "";
-
-        req.on("data", chunk => {
-            body += chunk.toString();
-        });
-
-        req.on("end", async() => {
-            try{
-                const payload = JSON.parse(body);
-                const {requestID} = payload;
-                const recipient = me;
-
-                if(!requestID || !recipient || !USERNAME_RE.test(recipient)){
-                    res.writeHead(400, {"Content-Type": "application/json"});
-                    res.end(JSON.stringify({error:"Invalid erquest data"}));
-                    return;
-                }
-
-                const requestDB = readJson(viewRequestsPath);
-                const request = requestDB.requests.find(
-                    item => item.id === requestID && item.recipient === recipient
-                );
-
-                if(!request){
-                    res.writeHead(404, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Request not foudn"}));
-                    return;
-                }
-
-                if(request.status !== "pending"){
-                    res.writeHead(409, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Request is no longer pending"}));
-                    return;
-                }
-
-                // Generate RSA-encrypted key for requester + AES-encrypted key for server
-                const rawOut = await runPython([
-                    "py_files/crypto_user.py",
-                    "create_symetric_key",
-                    request.requester,
-                    recipient
-                ]);
-                const { key_for_requester, key_for_storage } = JSON.parse(rawOut.trim());
-
-                // Re-read DB in case concurrent updates happened while Python ran
-                const freshDB = readJson(viewRequestsPath);
-                const freshItem = (freshDB.requests || []).find(
-                    item => item.id === requestID && item.recipient === recipient
-                );
-                if (!freshItem || freshItem.status !== "pending") {
-                    res.writeHead(409, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Request is no longer pending" }));
-                    return;
-                }
-                freshItem.status = "accepted";
-                freshItem.keyForRecipient = key_for_requester;
-                freshItem.keyForStorage = key_for_storage;
-                writeJson(viewRequestsPath, freshDB);
-
-                res.writeHead(200, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({
-                    success: true,
-                    message: "Request accepted"
-                }));
-            } catch (error) {
-                console.error(error);
-                res.writeHead(400, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({error:"Invalid request body"}));
-            }
-        });
-        return;
-    }
-    if(req.method === "POST" && req.url === '/deny-view-request'){ // view request denied
-        const me = requireAuth(req, res); if (!me) return;
-        let body = "";
-        req.on("data", chunk => {
-            body += chunk.toString();
-        });
-        req.on("end", () => {
-            try{
-                const payload = JSON.parse(body);
-                const { requestID } = payload;
-                const recipient = me;
-                if(!requestID || !recipient || !USERNAME_RE.test(recipient)){
-                    res.writeHead(400, {"Content-Type": "application/json"});
-                    res.end(JSON.stringify({error:"Invalid request data"}));
-                    return;
-                }
-                const requestDB = readJson(viewRequestsPath);
-                const requestIndex = requestDB.requests.findIndex(
-                    item => item.id === requestID && item.recipient === recipient
-                );
-
-                if(requestIndex === -1){
-                    res.writeHead(404, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Request not found"}));
-                    return;
-                }
-
-                if(requestDB.requests[requestIndex].status !== "pending"){
-                    res.writeHead(409, {"Content-Type":"application/json"});
-                    res.end(JSON.stringify({error:"Request is no longer pending"}));
-                    return;
-                }
-
-                requestDB.requests.splice(requestIndex, 1);
-                writeJson(viewRequestsPath, requestDB);
-
-                res.writeHead(200, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({
-                    success: true,
-                    message:"Request denied"
-                }));
-            } catch (error) {
-                console.error(error);
-                res.writeHead(400, {"Content-Type":"application/json"});
-                res.end(JSON.stringify({error:"Invalid request body"}));
-            }
-        });
-        return;
-    }
-    // List accepted requests for a requester
-    if (req.method === "GET" && req.url.startsWith("/shared-keys")) {
-        const me = requireAuth(req, res); if (!me) return;
-        const url = new URL(req.url, "http://localhost");
-        const requester = me;
-        if (!requester || !USERNAME_RE.test(requester)) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "Invalid requester" }));
-            return;
-        }
-
-        const requestDB = readJson(viewRequestsPath);
-        const accepted = (requestDB.requests || [])
-            .filter(r => r.requester === requester && r.status === "accepted")
-            .map(r => ({
-                id: r.id,
-                owner: r.recipient,
-                hasKey: Boolean(r.keyForRecipient)
-            }));
-
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ requests: accepted }));
+        const incoming = (readJson(viewRequestsPath).requests || [])
+            .filter(request => request.recipient === me)
+            .map(request => {
+                const { keyForStorage, keyForRecipient, wrappedFileKeys, ...safe } = request;
+                const requester = (userDB.users || []).find(user => user.usernameText === request.requester);
+                return {
+                    ...safe,
+                    requesterPublicKey: requester?.publicKeyJwk || null,
+                    requesterLegacy: !requester?.publicKeyJwk
+                };
+            });
+        sendJson(res, 200, { requests: incoming });
         return;
     }
 
-    // Verify pasted shared key and return owner's decrypted data + file list
-    if (req.method === "POST" && req.url === "/verify-shared-key") {
-        const me = requireAuth(req, res); if (!me) return;
-        let body = "";
-        req.on("data", chunk => { body += chunk.toString(); });
-        req.on("end", async () => {
-            try {
-                const { owner, sharedKey } = JSON.parse(body);
-                const requester = me;
-                if (!requester || !owner ||
-                    !USERNAME_RE.test(requester) || !USERNAME_RE.test(owner)) {
-                    res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid input" }));
-                    return;
-                }
-
-                const requestDB = readJson(viewRequestsPath);
-                const acceptedReq = (requestDB.requests || []).find(
-                    r => r.requester === requester && r.recipient === owner && r.status === "accepted"
-                );
-
-                if (!acceptedReq || !acceptedReq.keyForStorage || !acceptedReq.keyForRecipient) {
-                    res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "No accepted request found" }));
-                    return;
-                }
-
-                const keyToVerify = (sharedKey && String(sharedKey).trim()) || acceptedReq.keyForRecipient;
-
-                // Verify RSA decryption matches stored AES key
-                const check = await runPython(
-                    ["py_files/crypto_user.py", "verify_shared_key", requester, acceptedReq.keyForStorage],
-                    keyToVerify
-                );
-
-                if (check.trim() !== "OK") {
-                    res.writeHead(401, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid shared key" }));
-                    return;
-                }
-
-                grantVerifiedAccess(requester, owner);
-
-                // Key is valid -> decrypt owner's registration sections
-                let userData = { sections: {} };
-                try {
-                    const rawData = await runPython(["py_files/crypto_user.py", "decrypt_user", owner, "AES"]);
-                    userData = JSON.parse(rawData);
-                } catch {}
-
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({
-                    success: true,
-                    owner,
-                    sections: userData.sections || {}
-                }));
-            } catch (error) {
-                console.error(`[VERIFY ERR]: ${error.message}`);
-                res.writeHead(400, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "Key verification failed" }));
-            }
-        });
-        return;
-    }
-    // Get user registration data (decrypted via python)
-    if(req.method === "GET" && req.url.startsWith("/user-data/")){
-        const me = requireAuth(req, res); if (!me) return;
-        let username;
-        try { username = decodeURIComponent(req.url.split("/user-data/")[1]); } catch { username = null; }
-        if (username !== me) {
-            res.writeHead(403, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "Forbidden" }));
-            return;
-        }
-        const py = spawn("python", ["py_files/crypto_user.py", "decrypt_user", username, "AES"]);
-        let out = "";
-        let err = "";
-        py.stdout.on("data", d => out += d);
-        py.stderr.on("data", d => err += d);
-        py.on("close", () => {
-            try {
-                const data = JSON.parse(out);
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify(data));
-            } catch {
-                res.writeHead(404, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "No data found" }));
-            }
-        });
-        return;
-    }
-
-    // Save user registration data per section (encrypted with AES, DES and RC4; no plaintext copy is kept)
-    if(req.method === "POST" && req.url === "/save-user-data"){
-        const me = requireAuth(req, res); if (!me) return;
-        let body = "";
-        req.on("data", (chunk) => { body += chunk.toString(); });
-        req.on("end", () => {
-            let payload;
-            try { payload = JSON.parse(body); } catch { payload = null; }
-            const { section, data } = payload || {};
-            const username = me;
-            if (!username || !section || !data || typeof data !== "object") {
-                res.writeHead(400, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "Invalid data" }));
-                return;
-            }
-            saveQueue = saveQueue
-                .then(() => runPython(["py_files/crypto_user.py", "save_section", username, section], JSON.stringify(data)))
-                .then((out) => {
-                    console.log(`[PY]: ${out}`);
-                    res.writeHead(200, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ success: true }));
-                })
-                .catch((e) => {
-                    console.error(`[PY ERR]: ${e.message}`);
-                    res.writeHead(500, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Could not save" }));
-                });
-        });
-        return;
-    }
-
-    // View file: /view-file/<username>/<filename>
-    // python decrypts the AES copy AND writes the "Decryption" line to crypto_log.txt / crypto_state.txt
-    if(req.method === "GET" && req.url.startsWith("/view-file/")){
-        const me = requireAuth(req, res); if (!me) return;
-        let username, filename;
-        try {
-            [username, filename] = req.url.split("?")[0].split("/view-file/")[1].split("/").map(decodeURIComponent);
-        } catch {}
-        if (!username || !filename) {
-            res.writeHead(400);
-            res.end("Bad request");
-            return;
-        }
-
-        if (me !== username && !hasVerifiedAccess(me, username)) {
-            res.writeHead(403);
-            res.end("Forbidden");
-            return;
-        }
-
-        const ext = path.extname(filename).toLowerCase();
-        let contentType = "application/octet-stream";
-        if (ext === ".jpg" || ext === ".jpeg") contentType = "image/jpeg";
-        else if (ext === ".png") contentType = "image/png";
-        else if (ext === ".pdf") contentType = "application/pdf";
-        else if (ext === ".mp4") contentType = "video/mp4";
-        else if (ext === ".txt") contentType = "text/plain";
-
-        const py = spawn("python", ["py_files/file_encrypt.py", "decrypt_file", username, filename]);
-        const chunks = [];
-        py.stdout.on("data", c => chunks.push(c));
-        py.stderr.on("data", d => console.error(`[PY ERR]: ${d}`));
-        py.on("error", () => {
-            if (res.headersSent) return;
-            res.writeHead(500);
-            res.end("Error");
-        });
-        py.on("close", (code) => {
-            if (res.headersSent) return;
-            if (code !== 0) {
-                res.writeHead(404);
-                res.end("Not found");
-                return;
-            }
-            const buf = Buffer.concat(chunks);
-            res.writeHead(200, { "Content-Type": contentType, "Content-Length": buf.length });
-            res.end(buf);
-        });
-        return;
-    }
-
-    
-
-        // Upload file with validation
-    // The page sends username + field BEFORE the file, so they are known when the file arrives.
-    // We answer only AFTER the file is fully written AND encrypted.
-    if(req.method === "POST" && req.url === "/upload-file"){
+    if (req.method === "POST" && req.url === "/accept-view-request") {
         const me = requireAuth(req, res);
-        if (!me) { req.resume(); return; }
-        const username = me;                      // never trust a username sent by the browser
-        const busboy = Busboy({headers: req.headers});
-        let uploadedFilename = null;
-        let field = null;
+        if (!me) return;
+        readBody(req).then(body => {
+            try {
+                const payload = JSON.parse(body);
+                const { requestID, wrappedFileKeys } = payload;
+                if (!requestID || !Array.isArray(wrappedFileKeys)) {
+                    sendJson(res, 400, { error: "Invalid request data" });
+                    return;
+                }
+
+                const requestDB = readJson(viewRequestsPath);
+                const request = (requestDB.requests || []).find(item => item.id === requestID && item.recipient === me);
+                if (!request) {
+                    sendJson(res, 404, { error: "Request not found" });
+                    return;
+                }
+                if (request.status !== "pending") {
+                    sendJson(res, 409, { error: "Request is no longer pending" });
+                    return;
+                }
+
+                const ownerFiles = (readJson(filesPath).files || []).filter(file => file.owner === me);
+                const cleanKeys = [];
+                const seen = new Set();
+                for (const item of wrappedFileKeys) {
+                    if (!item || typeof item.fileId !== "string" || typeof item.wrappedDek !== "string") {
+                        sendJson(res, 400, { error: "Invalid wrapped key" });
+                        return;
+                    }
+                    if (seen.has(item.fileId) || !ownerFiles.some(file => file.id === item.fileId)) {
+                        sendJson(res, 400, { error: "Invalid file reference" });
+                        return;
+                    }
+                    seen.add(item.fileId);
+                    cleanKeys.push({
+                        fileId: item.fileId,
+                        wrappedDek: item.wrappedDek,
+                        alg: "RSA-OAEP-SHA256"
+                    });
+                }
+                if (cleanKeys.length !== ownerFiles.length) {
+                    sendJson(res, 400, { error: "All owner files must be wrapped for the requester" });
+                    return;
+                }
+
+                request.status = "accepted";
+                request.wrappedFileKeys = cleanKeys;
+                request.acceptedAt = new Date().toISOString();
+                delete request.keyForRecipient;
+                delete request.keyForStorage;
+                writeJson(viewRequestsPath, requestDB);
+                sendJson(res, 200, { success: true, message: "Request accepted" });
+            } catch {
+                sendJson(res, 400, { error: "Invalid request body" });
+            }
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
+        return;
+    }
+
+    if (req.method === "POST" && req.url === "/deny-view-request") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        readBody(req).then(body => {
+            try {
+                const { requestID } = JSON.parse(body);
+                if (!requestID) {
+                    sendJson(res, 400, { error: "Invalid request data" });
+                    return;
+                }
+                const requestDB = readJson(viewRequestsPath);
+                const index = (requestDB.requests || []).findIndex(item => item.id === requestID && item.recipient === me);
+                if (index === -1) {
+                    sendJson(res, 404, { error: "Request not found" });
+                    return;
+                }
+                if (requestDB.requests[index].status !== "pending") {
+                    sendJson(res, 409, { error: "Request is no longer pending" });
+                    return;
+                }
+                requestDB.requests.splice(index, 1);
+                writeJson(viewRequestsPath, requestDB);
+                sendJson(res, 200, { success: true, message: "Request denied" });
+            } catch {
+                sendJson(res, 400, { error: "Invalid request body" });
+            }
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
+        return;
+    }
+
+    if (req.method === "GET" && req.url.startsWith("/shared-keys")) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const files = readJson(filesPath).files || [];
+        const accepted = (readJson(viewRequestsPath).requests || [])
+            .filter(request => request.requester === me && request.status === "accepted")
+            .map(request => {
+                const wrapped = new Map((request.wrappedFileKeys || []).map(item => [item.fileId, item]));
+                const ownerFiles = files
+                    .filter(file => file.owner === request.recipient && wrapped.has(file.id))
+                    .map(file => publicFileMeta(file, wrapped.get(file.id).wrappedDek));
+                return {
+                    id: request.id,
+                    owner: request.recipient,
+                    files: ownerFiles
+                };
+            });
+        sendJson(res, 200, { requests: accepted });
+        return;
+    }
+
+    if (req.method === "GET" && req.url === "/sections") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const sections = readJson(sectionsPath).sections || {};
+        sendJson(res, 200, { sections: sections[me] || {} });
+        return;
+    }
+
+    if (req.method === "POST" && req.url.startsWith("/sections/")) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const section = decodeURIComponent(req.url.split("?")[0].slice("/sections/".length));
+        if (!SECTIONS.includes(section)) {
+            sendJson(res, 400, { error: "Unknown section" });
+            return;
+        }
+        readBody(req).then(body => {
+            try {
+                const record = JSON.parse(body);
+                if (record?.alg !== "AES-GCM" ||
+                    typeof record.iv !== "string" ||
+                    typeof record.ciphertext !== "string" ||
+                    typeof record.wrappedDek !== "string") {
+                    sendJson(res, 400, { error: "Invalid encrypted section" });
+                    return;
+                }
+                const db = readJson(sectionsPath);
+                if (!db.sections) db.sections = {};
+                if (!db.sections[me]) db.sections[me] = {};
+                db.sections[me][section] = {
+                    alg: "AES-GCM",
+                    iv: record.iv,
+                    ciphertext: record.ciphertext,
+                    wrappedDek: record.wrappedDek,
+                    version: Number(record.version) || 1,
+                    updatedAt: new Date().toISOString()
+                };
+                writeJson(sectionsPath, db);
+                sendJson(res, 200, { success: true });
+            } catch {
+                sendJson(res, 400, { error: "Invalid request body" });
+            }
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
+        return;
+    }
+
+    if (req.method === "GET" && req.url === "/files") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const files = (readJson(filesPath).files || [])
+            .filter(file => file.owner === me)
+            .map(file => publicFileMeta(file, file.wrappedDek));
+        sendJson(res, 200, { files });
+        return;
+    }
+
+    if (req.method === "POST" && req.url === "/files") {
+        const me = requireAuth(req, res);
+        if (!me) {
+            req.resume();
+            return;
+        }
+
+        const busboy = Busboy({ headers: req.headers, limits: { fileSize: 50 * 1024 * 1024 } });
+        const meta = {};
+        let receivedFile = false;
+        let tempPath = null;
+        let failed = null;
         const pending = [];
 
-        const fail = (code, msg) => {
-            if (res.headersSent) return;
-            res.writeHead(code, {"Content-Type": "application/json"});
-            res.end(JSON.stringify({error: msg}));
+        const fail = (code, message) => {
+            if (!failed) failed = { code, message };
         };
 
-        busboy.on("field", (name, val) => {
-            if (name === "field") field = val;
+        busboy.on("field", (name, value) => {
+            if (["field", "filename", "iv", "wrappedDek", "alg", "version"].includes(name)) {
+                meta[name] = value;
+            }
         });
 
-        busboy.on("file", (fieldname, file, info) => {
-            const filename = path.basename(info.filename || "");   // no ../ tricks
-            const ext = path.extname(filename).toLowerCase();
-
-            if (!filename ||
-                (field === "nationalId" && ![".jpg", ".jpeg", ".png"].includes(ext)) ||
-                ((field === "transcript" || field === "motivation") && ![".pdf", ".docx", ".xls", ".xlsx"].includes(ext)) ||
-                (field === "video" && ext !== ".mp4")) {
+        busboy.on("file", (name, file) => {
+            if (receivedFile) {
+                fail(400, "Only one file is allowed");
                 file.resume();
                 return;
             }
-
-            uploadedFilename = filename;
-            const writeStream = fs.createWriteStream(path.join(userUploadsFolder, filename));
+            receivedFile = true;
+            const id = randomUUID();
+            tempPath = path.join(filesFolder, `${id}.bin`);
+            meta.id = id;
+            const writeStream = fs.createWriteStream(tempPath);
             pending.push(new Promise((resolve, reject) => {
                 writeStream.on("finish", resolve);
                 writeStream.on("error", reject);
             }));
+            file.on("limit", () => fail(413, "File too large"));
             file.pipe(writeStream);
         });
+
+        busboy.on("error", error => fail(400, error.message));
 
         busboy.on("close", async () => {
             try {
                 await Promise.all(pending);
-                if (!uploadedFilename || !username || !USERNAME_RE.test(username)) {
-                    return fail(400, "Invalid file or username");
+                if (failed) throw Object.assign(new Error(failed.message), { code: failed.code });
+                if (!receivedFile || !meta.id || !meta.filename || !meta.field || !meta.iv || !meta.wrappedDek) {
+                    throw Object.assign(new Error("Missing file data"), { code: 400 });
                 }
-                await runPython(["py_files/file_encrypt.py", "encrypt_file", username, uploadedFilename, field || "general"]);
-                res.writeHead(201, {"Content-Type": "application/json"});
-                res.end(JSON.stringify({message: "File uploaded and encrypted", filename: uploadedFilename}));
-            } catch (e) {
-                console.error(`[PY ERR]: ${e.message}`);
-                fail(500, "Could not store file");
+
+                securePrivateFile(tempPath);
+                const filename = path.basename(meta.filename);
+                const field = meta.field;
+                if (filename !== meta.filename || !USERNAME_RE.test(me)) {
+                    throw Object.assign(new Error("Invalid filename"), { code: 400 });
+                }
+                const ext = path.extname(filename).toLowerCase();
+                const allowed =
+                    (field === "nationalId" && [".jpg", ".jpeg", ".png"].includes(ext)) ||
+                    ((field === "transcript" || field === "motivation") && [".pdf", ".docx", ".xls", ".xlsx"].includes(ext)) ||
+                    (field === "video" && ext === ".mp4") ||
+                    (field === "general" && [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".mp4", ".txt", ".jpg", ".jpeg", ".png"].includes(ext));
+                if (!allowed) {
+                    throw Object.assign(new Error("Invalid file type"), { code: 400 });
+                }
+
+                const fileRecord = {
+                    id: meta.id,
+                    owner: me,
+                    filename,
+                    field,
+                    mime: mimeForFilename(filename),
+                    size: fs.statSync(tempPath).size,
+                    alg: "AES-GCM",
+                    iv: meta.iv,
+                    wrappedDek: meta.wrappedDek,
+                    version: Number(meta.version) || 1,
+                    createdAt: new Date().toISOString()
+                };
+
+                const db = readJson(filesPath);
+                if (!Array.isArray(db.files)) db.files = [];
+                db.files.push(fileRecord);
+                writeJson(filesPath, db);
+                sendJson(res, 201, {
+                    success: true,
+                    filename,
+                    file: publicFileMeta(fileRecord, fileRecord.wrappedDek)
+                });
+            } catch (error) {
+                if (tempPath) fs.rmSync(tempPath, { force: true });
+                if (!res.headersSent) sendJson(res, error.code || 500, { error: error.message || "Could not store file" });
             }
         });
 
@@ -638,8 +660,88 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if (req.method === "DELETE" && req.url.startsWith("/files/")) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const fileId = decodeURIComponent(req.url.split("?")[0].slice("/files/".length));
+        const file = findFile(fileId);
+        if (!file) {
+            sendJson(res, 404, { error: "File not found" });
+            return;
+        }
+        if (file.owner !== me) {
+            sendJson(res, 403, { error: "Forbidden" });
+            return;
+        }
+
+        const filesDb = readJson(filesPath);
+        filesDb.files = (filesDb.files || []).filter(item => item.id !== fileId);
+        writeJson(filesPath, filesDb);
+        fs.rmSync(path.join(filesFolder, `${fileId}.bin`), { force: true });
+
+        const requestDb = readJson(viewRequestsPath);
+        for (const request of requestDb.requests || []) {
+            if (request.recipient !== me) continue;
+            request.wrappedFileKeys = (request.wrappedFileKeys || []).filter(item => item.fileId !== fileId);
+        }
+        writeJson(viewRequestsPath, requestDb);
+        sendJson(res, 200, { success: true });
+        return;
+    }
+
+    if (req.method === "GET" && req.url.startsWith("/files/")) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const parts = req.url.split("?")[0].slice("/files/".length).split("/").map(decodeURIComponent);
+        const [fileId, action] = parts;
+        if (!fileId || !["meta", "content"].includes(action)) {
+            sendJson(res, 400, { error: "Bad file request" });
+            return;
+        }
+
+        const file = findFile(fileId);
+        if (!file) {
+            sendJson(res, 404, { error: "File not found" });
+            return;
+        }
+
+        let wrappedDek = null;
+        if (me === file.owner) {
+            wrappedDek = file.wrappedDek;
+        } else {
+            const request = acceptedRequestFor(me, file.owner);
+            const key = wrappedFileKeyFor(request, file.id);
+            if (!key) {
+                res.writeHead(403);
+                res.end("Forbidden");
+                return;
+            }
+            wrappedDek = key.wrappedDek;
+        }
+
+        if (action === "meta") {
+            sendJson(res, 200, publicFileMeta(file, wrappedDek));
+            return;
+        }
+
+        const encryptedPath = path.join(filesFolder, `${file.id}.bin`);
+        if (!fs.existsSync(encryptedPath)) {
+            sendJson(res, 404, { error: "Ciphertext not found" });
+            return;
+        }
+        const stat = fs.statSync(encryptedPath);
+        res.writeHead(200, {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": stat.size,
+            "Cache-Control": "no-store"
+        });
+        fs.createReadStream(encryptedPath).pipe(res);
+        return;
+    }
+
+    sendJson(res, 404, { error: "Not found" });
 });
 
 server.listen(3000, () => {
     console.log("Go to http://localhost:3000\n");
-})
+});

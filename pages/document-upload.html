@@ -536,6 +536,8 @@
       </div>
     </div>
 
+    <script src="/crypto-client.js"></script>
+    <script src="/key-store.js"></script>
     <script>
       
       const activeUser = sessionStorage.getItem("activeUser");
@@ -544,16 +546,99 @@
         window.location.replace("/sign-in");
       }
 
+      let unlockedPrivateKey = null;
+      let vaultRecord = null;
+      let unlockPromise = null;
+      let activeBlobUrl = null;
+      const fileIds = {};
+
       // If the server session is gone/expired, send the user back to sign-in
       const _fetch = window.fetch;
       window.fetch = async (...args) => {
         const r = await _fetch(...args);
-        if (r.status === 401) { sessionStorage.clear(); window.location.replace("/sign-in"); }
+        if (r.status === 401) {
+          unlockedPrivateKey = null;
+          vaultRecord = null;
+          await window.KIKeyStore.clear();
+          sessionStorage.clear();
+          window.location.replace("/sign-in");
+        }
         return r;
       };
-      _fetch("/me").then(r => r.ok ? r.json() : null).then(d => {
-        if (!d || d.username !== activeUser) { sessionStorage.clear(); window.location.replace("/sign-in"); }
+      _fetch("/me").then(r => r.ok ? r.json() : null).then(async d => {
+        if (!d || d.username !== activeUser) {
+          await window.KIKeyStore.clear();
+          sessionStorage.clear();
+          window.location.replace("/sign-in");
+        }
       });
+
+      // 1) already unlocked in memory  2) unlocked at sign-in and carried over in KIKeyStore
+      // 3) otherwise (new device, expired, store unavailable) ask for the password.
+      function ensureVaultUnlocked() {
+        if (unlockedPrivateKey) return Promise.resolve();
+        if (unlockPromise) return unlockPromise;
+        unlockPromise = restoreFromKeyStore().then((restored) => {
+          if (restored) { unlockPromise = null; return; }
+          return promptForPassword();
+        });
+        return unlockPromise;
+      }
+
+      async function restoreFromKeyStore() {
+        const saved = await window.KIKeyStore.load(activeUser);
+        if (!saved) return false;
+        unlockedPrivateKey = saved.privateKey;
+        vaultRecord = saved.vault;
+        return true;
+      }
+
+      function promptForPassword() {
+        return new Promise((resolve) => {
+          const overlay = document.createElement("div");
+          overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;";
+          const box = document.createElement("div");
+          box.style.cssText = "background:#fff;padding:24px;border-radius:12px;width:340px;box-shadow:0 10px 40px rgba(0,0,0,.3);";
+          box.innerHTML = `
+            <h3 style="margin:0 0 8px;">Unlock your vault</h3>
+            <p style="margin:0 0 12px;color:#555;font-size:14px;">Enter your password to decrypt your private key. It never leaves this browser.</p>
+            <input id="vault-password" type="password" placeholder="Password" style="width:100%;padding:10px;border:1px solid #ccc;border-radius:6px;margin-bottom:10px;box-sizing:border-box;">
+            <div id="vault-unlock-msg" style="color:#b00020;font-size:13px;min-height:18px;margin-bottom:8px;"></div>
+            <button id="vault-unlock-btn" style="width:100%;padding:10px;border:0;border-radius:6px;background:#6a1b9a;color:#fff;cursor:pointer;">Unlock</button>
+          `;
+          overlay.appendChild(box);
+          document.body.appendChild(overlay);
+          const input = box.querySelector("#vault-password");
+          const button = box.querySelector("#vault-unlock-btn");
+          const msg = box.querySelector("#vault-unlock-msg");
+          input.focus();
+
+          const submit = async () => {
+            msg.textContent = "Unlocking...";
+            try {
+              const res = await _fetch("/vault");
+              if (res.status === 409) {
+                msg.textContent = "Your account needs migration. Please sign in again.";
+                setTimeout(() => window.location.replace("/sign-in"), 1200);
+                return;
+              }
+              if (!res.ok) throw new Error("vault unavailable");
+              const record = await res.json();
+              unlockedPrivateKey = await window.KICrypto.unlockVault(input.value, activeUser, record);
+              vaultRecord = record;
+              overlay.remove();
+              unlockPromise = null;
+              resolve();
+            } catch (error) {
+              msg.textContent = "Wrong password. Try again.";
+            }
+          };
+          button.addEventListener("click", submit);
+          input.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") submit();
+          });
+        });
+      }
 
       const tabBtns = document.querySelectorAll(".tab-btn");
       const tabContents = document.querySelectorAll(".tab-content");
@@ -734,10 +819,10 @@
             viewDocsBtn.className = "view-btn";
             viewDocsBtn.style.padding = "8px 14px";
             viewDocsBtn.textContent = "View";
-            viewDocsBtn.disabled = !reqItem.hasKey;
+            viewDocsBtn.disabled = !(reqItem.files && reqItem.files.length);
 
             viewDocsBtn.addEventListener("click", () => {
-              verifyAndViewUserDocs(reqItem.owner);
+              openSharedDocs(reqItem);
             });
 
             rightControls.append(viewDocsBtn);
@@ -753,47 +838,31 @@
         }
       }
 
-      async function verifyAndViewUserDocs(owner) {
-        try {
-          const response = await fetch("/verify-shared-key", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ owner })
+      function openSharedDocs(reqItem) {
+        const files = reqItem.files || [];
+        let html = `<h3>${reqItem.owner} Documents</h3>`;
+        if (files.length === 0) {
+          html += `<p>No documents shared by ${reqItem.owner}.</p>`;
+        } else {
+          html += `<div class="user-list">`;
+          files.forEach((f) => {
+            html += `
+              <div class="user-item">
+                <span><strong>${f.field}:</strong> ${f.filename}</span>
+                <button type="button" class="view-btn" data-file-id="${f.id}" data-owner="${reqItem.owner}">View</button>
+              </div>
+            `;
           });
-
-          const data = await response.json();
-          if (!response.ok) {
-            alert(data.error || "Invalid shared key");
-            return;
-          }
-
-          // Extract uploaded files from the ownerdecrypted documents section
-          const files = (data.sections?.documents?.files || []).filter(
-            (f) => f.filename
-          );
-
-          let html = `<h3>${owner} Documents</h3>`;
-          if (files.length === 0) {
-            html += `<p>No documents uploaded by ${owner}.</p>`;
-          } else {
-            html += `<div class="user-list">`;
-            files.forEach((f) => {
-              html += `
-                <div class="user-item">
-                  <span><strong>${f.field}:</strong> ${f.filename}</span>
-                  <button type="button" class="view-btn" onclick="viewFile('${f.filename}', '${owner}')">View</button>
-                </div>
-              `;
-            });
-            html += `</div>`;
-          }
-
-          document.getElementById("modalBody").innerHTML = html;
-          document.getElementById("fileModal").style.display = "block";
-        } catch (error) {
-          console.error("Verification failed:", error);
-          alert("Failed to verify shared key");
+          html += `</div>`;
         }
+        const modalBody = document.getElementById("modalBody");
+        modalBody.innerHTML = html;
+        modalBody.querySelectorAll("button[data-file-id]").forEach((button) => {
+          button.addEventListener("click", () => {
+            viewFile(button.dataset.fileId, button.dataset.owner);
+          });
+        });
+        document.getElementById("fileModal").style.display = "block";
       }
 
 
@@ -879,6 +948,26 @@
       async function acceptRequest(index){
         const request = viewRequests[index];
         try{
+          if (!request.requesterPublicKey) {
+            alert("This user must migrate their account before documents can be shared.");
+            return;
+          }
+          await ensureVaultUnlocked();
+
+          const filesResponse = await fetch("/files");
+          const filesData = await filesResponse.json();
+          if (!filesResponse.ok) throw new Error(filesData.error || "Could not load files");
+
+          const wrappedFileKeys = [];
+          for (const file of (filesData.files || [])) {
+            const wrappedKey = await window.KICrypto.rewrapDek(
+              file.wrappedDek,
+              unlockedPrivateKey,
+              request.requesterPublicKey
+            );
+            wrappedFileKeys.push({ fileId: file.id, wrappedDek: wrappedKey });
+          }
+
           const response = await fetch("/accept-view-request", {
             method: "POST",
             headers: {
@@ -886,7 +975,7 @@
             },
             body: JSON.stringify({
               requestID: request.id,
-              recipient: activeUser
+              wrappedFileKeys
             })
           });
 
@@ -899,7 +988,7 @@
           await loadViewRequests();
         } catch (error) {
           console.error("Failed to accept request:", error);
-          alert("failed to accept request");
+          alert(error.message || "failed to accept request");
         }
       }
 
@@ -1047,29 +1136,41 @@
           errorDiv.textContent = 'Please upload all required documents before saving.';
           return;
         }
-        // Upload files if new ones selected (username + field go BEFORE the file)
-        for (let f of files) {
-          const input = document.getElementById(f);
-          if (input.files.length > 0 && input.dataset.stored !== '1') {
-            const fd = new FormData();
-            fd.append('username', activeUser);
-            fd.append('field', f);
-            fd.append('file', input.files[0]);
-            try {
-              const up = await fetch('/upload-file', { method: 'POST', body: fd });
+        // Encrypt and upload files if new ones were selected
+        try {
+          await ensureVaultUnlocked();
+          for (let f of files) {
+            const input = document.getElementById(f);
+            if (input.files.length > 0 && input.dataset.stored !== '1') {
+              const original = input.files[0];
+              const encrypted = await window.KICrypto.encryptFile(
+                original,
+                vaultRecord.publicKeyJwk,
+                `file|${original.name}|${f}|v1`
+              );
+              const fd = new FormData();
+              fd.append('field', f);
+              fd.append('filename', original.name);
+              fd.append('iv', encrypted.iv);
+              fd.append('wrappedDek', encrypted.wrappedDek);
+              fd.append('alg', encrypted.alg);
+              fd.append('version', String(encrypted.version));
+              fd.append('ciphertext', new Blob([encrypted.ciphertext]), 'ciphertext.bin');
+              const up = await fetch('/files', { method: 'POST', body: fd });
               const upData = await up.json().catch(() => ({}));
               if (!up.ok) {
                 errorDiv.textContent = `Upload failed for ${f}: ${upData.error || up.status}`;
-                return;                      // do NOT save the section if an upload failed
+                return;
               }
-              showFile(f, upData.filename || input.files[0].name);
-            } catch (e) {
-              errorDiv.textContent = `Upload failed for ${f}`;
-              return;
+              showFile(f, upData.file.filename, upData.file.id);
             }
           }
+        } catch (e) {
+          console.error(e);
+          errorDiv.textContent = `Upload failed: ${e.message || e}`;
+          return;
         }
-        const data = { files: files.map(f => ({field: f, uploaded: !!uploadedNames[f], filename: uploadedNames[f] || null})) };
+        const data = { files: files.map(f => ({field: f, uploaded: !!uploadedNames[f], filename: uploadedNames[f] || null, fileId: fileIds[f] || null})) };
         await saveSection('documents', data);
         lockDocs(true);
         sectionState.documents.saved = true;
@@ -1096,8 +1197,9 @@
         } catch (e) { /* very old browser: fall back to the text next to the buttons */ }
       }
 
-      function showFile(field, filename) {
+      function showFile(field, filename, fileId) {
         uploadedNames[field] = filename;
+        if (fileId) fileIds[field] = fileId;
         setInputName(field, filename);
         const div = document.getElementById(`file-${field}`);
         div.style.display = 'flex';
@@ -1106,7 +1208,13 @@
         viewBtn.type = 'button';
         viewBtn.className = 'view-btn';
         viewBtn.textContent = 'View';
-        viewBtn.addEventListener('click', () => viewFile(filename));
+        viewBtn.addEventListener('click', () => {
+          if (!fileIds[field]) {
+            alert('File is not available yet.');
+            return;
+          }
+          viewFile(fileIds[field]);
+        });
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'delete-btn';
@@ -1125,62 +1233,128 @@
 
       async function saveSection(section, data) {
         try {
-          await fetch('/save-user-data', {
+          await ensureVaultUnlocked();
+          const record = await window.KICrypto.encryptJson(
+            data,
+            vaultRecord.publicKeyJwk,
+            `section|${activeUser}|${section}|v1`
+          );
+          const res = await fetch(`/sections/${encodeURIComponent(section)}`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ username: activeUser, section, data })
+            body: JSON.stringify(record)
           });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || 'Error saving');
           showMessage(section, `${section} saved successfully!`);
         } catch(e) {
-          showMessage(section, 'Error saving');
+          showMessage(section, e.message || 'Error saving');
         }
       }
 
-      window.viewFile = function(name,owner = activeUser) {
-        const ext = name.split('.').pop().toLowerCase();
-        const url = `/view-file/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-        let content = `<h3>${name}</h3>`;
-        if (['jpg', 'jpeg', 'png'].includes(ext)) {
-          content += `<img src="${url}" style="max-width:100%; max-height:400px;" alt="${name}"/>`;
-        } else if (['mp4'].includes(ext)) {
-          content += `<video controls style="max-width:100%; max-height:400px;"><source src="${url}" type="video/mp4"></video>`;
-        } else if (['pdf'].includes(ext)) {
-          content += `<iframe src="${url}" style="width:100%; height:400px;" frameborder="0"></iframe>`;
-        } else {
-          content += `<iframe src="${url}" style="width:100%; height:400px;" frameborder="0"></iframe>`;
+      window.viewFile = async function(fileId, owner = activeUser) {
+        try {
+          await ensureVaultUnlocked();
+          const metaRes = await fetch(`/files/${encodeURIComponent(fileId)}/meta`);
+          const meta = await metaRes.json();
+          if (!metaRes.ok) throw new Error(meta.error || 'File not found');
+
+          const contentRes = await fetch(`/files/${encodeURIComponent(fileId)}/content`);
+          if (!contentRes.ok) throw new Error('Could not download file');
+
+          const ciphertext = await contentRes.arrayBuffer();
+          const plaintext = await window.KICrypto.decryptFile(
+            ciphertext,
+            meta.iv,
+            meta.wrappedDek,
+            unlockedPrivateKey,
+            `file|${meta.filename}|${meta.field}|v1`
+          );
+
+          if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+          const blob = new Blob([plaintext], { type: meta.mime || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          activeBlobUrl = url;
+
+          let content = `<h3>${meta.filename}</h3>`;
+          if ((meta.mime || '').startsWith('image/')) {
+            content += `<img src="${url}" style="max-width:100%; max-height:400px;" alt="${meta.filename}"/>`;
+          } else if ((meta.mime || '').startsWith('video/')) {
+            content += `<video controls style="max-width:100%; max-height:400px;"><source src="${url}" type="${meta.mime}"></video>`;
+          } else if (meta.mime === 'application/pdf' || (meta.mime || '').startsWith('text/')) {
+            content += `<iframe src="${url}" style="width:100%; height:400px;" frameborder="0"></iframe>`;
+          } else {
+            content += `<p>Preview is not available for this file.</p><a href="${url}" download="${meta.filename}">Download file</a>`;
+          }
+
+          document.getElementById('modalBody').innerHTML = content;
+          document.getElementById('fileModal').style.display = 'block';
+        } catch (error) {
+          console.error('viewFile failed', error);
+          alert(error.message || 'Could not decrypt file');
         }
-        document.getElementById('modalBody').innerHTML = content;
-        document.getElementById('fileModal').style.display = 'block';
       }
-      window.deleteFile = function(field) {
-        if (confirm('Delete this file?')) {
-          document.getElementById(`file-${field}`).style.display = 'none';
-          uploadedNames[field] = null;
-          delete document.getElementById(field).dataset.stored;
-          document.getElementById(field === 'nationalId' ? 'nationalId' : field === 'transcript' ? 'transcript' : field === 'motivation' ? 'motivation' : 'video').value = '';
+      window.deleteFile = async function(field) {
+        if (!confirm('Delete this file?')) return;
+        const fileId = fileIds[field];
+        if (fileId) {
+          const response = await fetch(`/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            alert(result.error || 'Could not delete file');
+            return;
+          }
         }
+        document.getElementById(`file-${field}`).style.display = 'none';
+        uploadedNames[field] = null;
+        delete fileIds[field];
+        delete document.getElementById(field).dataset.stored;
+        document.getElementById(field).value = '';
       }
 
-      document.querySelector('.close').onclick = function() {
+      function closeFileModal() {
         document.getElementById('fileModal').style.display = 'none';
+        if (activeBlobUrl) {
+          URL.revokeObjectURL(activeBlobUrl);
+          activeBlobUrl = null;
+        }
       }
+      document.querySelector('.close').onclick = closeFileModal;
       window.onclick = function(e) {
         if (e.target == document.getElementById('fileModal')) {
-          document.getElementById('fileModal').style.display = 'none';
+          closeFileModal();
         }
       }
 
       async function logout() {
         await fetch("/logout", { method: "POST" });
+        unlockedPrivateKey = null;
+        vaultRecord = null;
+        await window.KIKeyStore.clear();
         sessionStorage.clear();
         window.location.replace("/");
       }
 
       async function loadUserData() {
         try {
-          const res = await fetch(`/user-data/${encodeURIComponent(activeUser)}`);
+          await ensureVaultUnlocked();
+          const res = await fetch('/sections');
           const data = await res.json();
           if (data.error) return;
+
+          const decryptedSections = {};
+          for (const [section, record] of Object.entries(data.sections || {})) {
+            try {
+              decryptedSections[section] = await window.KICrypto.decryptJson(
+                record,
+                unlockedPrivateKey,
+                `section|${activeUser}|${section}|v1`
+              );
+            } catch (error) {
+              console.error(`Could not decrypt ${section}`, error);
+            }
+          }
+          data.sections = decryptedSections;
           if (data.sections && data.sections.personal && data.sections.personal.saved) {
             const p = data.sections.personal;
             document.getElementById('firstName').value = p.firstName || '';
@@ -1229,11 +1403,13 @@
             document.getElementById('parentAddress').value = par.parentAddress||'';
             lockSection('parent', true);
           }
-          // Documents: file inputs can't be pre-filled, so show the stored file names instead
-          if (data.sections && data.sections.documents && data.sections.documents.saved) {
-            (data.sections.documents.files || []).forEach(f => {
-              if (f.filename) showFile(f.field, f.filename);
-            });
+          // Documents: file inputs can't be pre-filled, so show the stored files instead
+          const filesRes = await fetch('/files');
+          const filesData = await filesRes.json();
+          if (filesRes.ok && (filesData.files || []).length) {
+            filesData.files.forEach(file => showFile(file.field, file.filename, file.id));
+            lockDocs(true);
+          } else if (data.sections && data.sections.documents && data.sections.documents.saved) {
             lockDocs(true);
           }
 

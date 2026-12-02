@@ -27,29 +27,38 @@ function writeJson(file, data) {
     writeFileSync(file, JSON.stringify(data, null, 2));
 }
 
-async function runPython(args) {
-    if (args[1] === "generate_keypair") return `test-public-key-${args[2]}\n`;
-    if (args[1] === "check_password") return "OK\n";
-    throw new Error(`Unexpected python call: ${args.join(" ")}`);
+async function runPython() {
+    throw new Error("Python should not be called for vault accounts");
 }
 
-async function request(path, { method = "GET", cookie, body } = {}) {
+async function request(path, { method = "GET", cookie, body, json } = {}) {
     const headers = {};
-    if (body) headers["Content-Type"] = "application/x-www-form-urlencoded";
+    if (json !== undefined) {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify(json);
+    } else if (body) {
+        headers["Content-Type"] = "application/x-www-form-urlencoded";
+    }
     if (cookie) headers.Cookie = cookie;
     const res = await fetch(`${baseUrl}${path}`, { method, headers, body, redirect: "manual" });
     const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch { }
-    return { status: res.status, setCookie: res.headers.get("set-cookie") || "", text, json };
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { }
+    return { status: res.status, setCookie: res.headers.get("set-cookie") || "", text, json: parsed };
 }
 
-function formBody(username, password) {
-    return new URLSearchParams({ usernameText: username, passwordText: password }).toString();
-}
-
-function post(path, username, password) {
-    return request(path, { method: "POST", body: formBody(username, password) });
+function vaultPayload(username, authKey, overrides = {}) {
+    return {
+        usernameText: username,
+        authKey,
+        publicKeyJwk: { kty: "RSA", n: "test-modulus", e: "AQAB" },
+        encryptedPrivateKey: { alg: "AES-GCM", iv: "aXY=", ciphertext: "Y2lwaGVy" },
+        kdf: {
+            kek: { name: "PBKDF2-SHA256", iterations: 1000, salt: "a2Vr" },
+            auth: { name: "PBKDF2-SHA256", iterations: 1000, salt: "YXV0aA==" }
+        },
+        ...overrides
+    };
 }
 
 function sidOf(res) {
@@ -61,14 +70,19 @@ function db() {
     return readJson(userDbPath);
 }
 
-async function createAccount(label = "user", password = "Str0ng!pass") {
+async function createAccount(label = "user") {
     const username = `${label}${++counter}`;
-    const res = await post("/sign-up", username, password);
+    const authKey = `auth-key-${username}-0123456789`;
+    const res = await request("/sign-up", { method: "POST", json: vaultPayload(username, authKey) });
     expect(res.status).toBe(201);
     const sid = sidOf(res);
     expect(sid).toMatch(/^[0-9a-f]{64}$/);
     issuedSids.add(sid);
-    return { username, password, sid, cookie: `sid=${sid}`, res };
+    return { username, authKey, password: authKey, sid, cookie: `sid=${sid}`, res };
+}
+
+function signIn(username, authKey) {
+    return request("/sign-in", { method: "POST", json: { usernameText: username, authKey } });
 }
 
 beforeAll(async () => {
@@ -136,15 +150,18 @@ describe("password hashing", () => {
 });
 
 describe("POST /sign-up", () => {
-    it("creates the user and returns 201 without storing the plaintext password", async () => {
+    it("creates a vault user without storing plaintext secrets", async () => {
         const account = await createAccount("alice");
         expect(account.res.json).toEqual({ success: true });
         const user = db().users.find(u => u.usernameText === account.username);
         expect(user).toBeDefined();
         expect(user.passwordHash).toMatch(/^scrypt\$/);
-        expect(user.publickey).toBe(`test-public-key-${account.username}`);
-        expect(JSON.stringify(user)).not.toContain(account.password);
+        expect(user.publicKeyJwk.kty).toBe("RSA");
+        expect(user.encryptedPrivateKey.alg).toBe("AES-GCM");
+        expect(user.vaultVersion).toBe(1);
+        expect(JSON.stringify(user)).not.toContain(account.authKey);
         expect(user.passwordText).toBeUndefined();
+        expect(user.passwordEnc).toBeUndefined();
     });
 
     it("sets an HttpOnly SameSite=Strict session cookie", async () => {
@@ -159,43 +176,101 @@ describe("POST /sign-up", () => {
 
     it("rejects an invalid username with 400 and stores no user", async () => {
         const before = db().users.length;
-        const res = await post("/sign-up", "bad name!", "pw123456");
+        const res = await request("/sign-up", {
+            method: "POST",
+            json: vaultPayload("bad name!", "auth-key-0123456789")
+        });
         expect(res.status).toBe(400);
-        expect(res.json.error).toMatch(/Username may only contain/);
         expect(db().users).toHaveLength(before);
+    });
+
+    it("rejects incomplete vault data with 400", async () => {
+        const username = `novault${++counter}`;
+        const res = await request("/sign-up", {
+            method: "POST",
+            json: { usernameText: username, authKey: "auth-key-0123456789" }
+        });
+        expect(res.status).toBe(400);
+        expect(db().users.some(u => u.usernameText === username)).toBe(false);
     });
 
     it("rejects a duplicate username with 409", async () => {
         const account = await createAccount("dupe");
-        const res = await post("/sign-up", account.username, "another-password");
+        const res = await request("/sign-up", {
+            method: "POST",
+            json: vaultPayload(account.username, "another-auth-key-012345")
+        });
         expect(res.status).toBe(409);
         expect(res.json).toEqual({ error: "Username already exists" });
         expect(db().users.filter(u => u.usernameText === account.username)).toHaveLength(1);
     });
+});
 
-    it("rejects a missing password with 400", async () => {
-        const username = `nopass${++counter}`;
-        const body = new URLSearchParams({ usernameText: username }).toString();
-        const res = await request("/sign-up", { method: "POST", body });
-        expect(res.status).toBe(400);
-        expect(db().users.some(u => u.usernameText === username)).toBe(false);
+describe("GET /auth-params and /vault", () => {
+    it("returns the auth KDF for a vault user", async () => {
+        const account = await createAccount("params");
+        const res = await request(`/auth-params?username=${account.username}`);
+        expect(res.status).toBe(200);
+        expect(res.json.exists).toBe(true);
+        expect(res.json.legacy).toBe(false);
+        expect(res.json.kdf.auth.salt).toBe("YXV0aA==");
+    });
+
+    it("returns only the KEK KDF and encrypted private key from /vault", async () => {
+        const account = await createAccount("vault");
+        const res = await request("/vault", { cookie: account.cookie });
+        expect(res.status).toBe(200);
+        expect(res.json.username).toBe(account.username);
+        expect(res.json.publicKeyJwk.kty).toBe("RSA");
+        expect(res.json.encryptedPrivateKey.alg).toBe("AES-GCM");
+        expect(res.json.kdf.kek.salt).toBe("a2Vr");
+        expect(res.json.kdf.auth).toBeUndefined();
+        expect(JSON.stringify(res.json)).not.toContain(account.authKey);
+    });
+
+    it("reports a legacy user without a vault and returns 409 from /vault", async () => {
+        const username = `legacy${++counter}`;
+        const data = db();
+        data.users.push({
+            usernameText: username,
+            passwordHash: hashPassword("legacy-password"),
+            publickey: "legacy-public-key"
+        });
+        writeJson(userDbPath, data);
+
+        const params = await request(`/auth-params?username=${username}`);
+        expect(params.json.legacy).toBe(true);
+        expect(params.json.kdf).toBeNull();
+
+        const signedIn = await request("/sign-in", {
+            method: "POST",
+            json: { usernameText: username, passwordText: "legacy-password" }
+        });
+        expect(signedIn.status).toBe(200);
+        expect(signedIn.json.needsMigration).toBe(true);
+        const sid = sidOf(signedIn);
+        issuedSids.add(sid);
+
+        const vault = await request("/vault", { cookie: `sid=${sid}` });
+        expect(vault.status).toBe(409);
+        expect(vault.json.needsMigration).toBe(true);
     });
 });
 
 describe("POST /sign-in", () => {
-    it("returns 200 and a session cookie for the correct password", async () => {
+    it("returns 200 and a session cookie for the correct authKey", async () => {
         const account = await createAccount("signin");
-        const res = await post("/sign-in", account.username, account.password);
+        const res = await signIn(account.username, account.authKey);
         expect(res.status).toBe(200);
-        expect(res.json).toEqual({ success: true });
+        expect(res.json).toEqual({ success: true, needsMigration: false });
         const sid = sidOf(res);
         expect(sid).toMatch(/^[0-9a-f]{64}$/);
         issuedSids.add(sid);
     });
 
-    it("returns a generic 401 for a wrong password", async () => {
+    it("returns a generic 401 for a wrong authKey", async () => {
         const account = await createAccount("wrongpw");
-        const res = await post("/sign-in", account.username, "definitely-wrong");
+        const res = await signIn(account.username, "definitely-wrong-auth-key");
         expect(res.status).toBe(401);
         expect(res.json).toEqual({ error: "Invalid username or password" });
         expect(res.setCookie).toBe("");
@@ -204,7 +279,7 @@ describe("POST /sign-in", () => {
     it("returns 401 for an unknown user without creating one", async () => {
         const username = `ghost${++counter}`;
         const before = db().users.length;
-        const res = await post("/sign-in", username, "whatever");
+        const res = await signIn(username, "whatever-auth-key-012345");
         expect(res.status).toBe(401);
         expect(res.json).toEqual({ error: "Invalid username or password" });
         expect(db().users).toHaveLength(before);
@@ -212,8 +287,8 @@ describe("POST /sign-in", () => {
 
     it("issues a different session id on every successful login", async () => {
         const account = await createAccount("fresh");
-        const first = await post("/sign-in", account.username, account.password);
-        const second = await post("/sign-in", account.username, account.password);
+        const first = await signIn(account.username, account.authKey);
+        const second = await signIn(account.username, account.authKey);
         const firstSid = sidOf(first);
         const secondSid = sidOf(second);
         issuedSids.add(firstSid);
@@ -300,10 +375,10 @@ describe("login throttling", () => {
     it("locks an account after five failed sign-in attempts", async () => {
         const account = await createAccount("locked");
         for (let attempt = 0; attempt < 5; attempt++) {
-            const res = await post("/sign-in", account.username, "wrong-password");
+            const res = await signIn(account.username, "wrong-password");
             expect(res.status).toBe(401);
         }
-        const blocked = await post("/sign-in", account.username, account.password);
+        const blocked = await signIn(account.username, account.authKey);
         expect(blocked.status).toBe(429);
         expect(blocked.json).toEqual({ error: "Too many attempts. Try again later." });
     });

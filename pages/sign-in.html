@@ -39,15 +39,9 @@
       </div>
     </div>
 
+    <script src="/crypto-client.js"></script>
+    <script src="/key-store.js"></script>
     <script>
-      /*
-        Uhhhhhhhhhhhhhhhhhhhh. html says GET /users then server responds with userDB.json content
-        then we save it as idk. JSON.stringify(response.body). 
-        then for obj in that, if inputUsername === obj.usernameText, check if password same.
-        if all true, redirect to directory for that user
-        if either false, give warning alert() boleh lah.
-        */
-
       const form = document.getElementById("signinForm");
 
       form.addEventListener("submit", async (e) => {
@@ -56,27 +50,94 @@
         if (msgDiv) msgDiv.textContent = "";
 
         try {
+          // A new sign-in attempt always starts from a clean slate.
+          await window.KIKeyStore.clear();
           const usernameInput = document.getElementById("usernameText").value.trim();
           const passwordInput = document.getElementById("passwordText").value;
 
-          // the server decrypts the stored password and compares it
-          const response = await fetch("/sign-in", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ usernameText: usernameInput, passwordText: passwordInput })
-          });
-          const result = await response.json();
-
-          if (response.ok) {
-            sessionStorage.setItem("activeUser", usernameInput);
-            window.location.href = "/document-upload";
-          } else if (msgDiv) {
-            msgDiv.textContent = result.error || "sign in failed";
+          const paramsResponse = await fetch(`/auth-params?username=${encodeURIComponent(usernameInput)}`);
+          const params = await paramsResponse.json();
+          if (!params.exists) {
+            if (msgDiv) msgDiv.textContent = "Invalid username or password";
+            return;
           }
+
+          if (params.legacy) {
+            if (msgDiv) msgDiv.textContent = "Migrating your vault...";
+            const response = await fetch("/sign-in", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ usernameText: usernameInput, passwordText: passwordInput })
+            });
+            const result = await response.json();
+            if (!response.ok) {
+              if (msgDiv) msgDiv.textContent = result.error || "Sign in failed";
+              return;
+            }
+
+            if (result.needsMigration) {
+              const vault = await window.KICrypto.createVault(passwordInput, usernameInput);
+              const migration = await fetch("/migrate-vault", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  authKey: vault.authKey,
+                  publicKeyJwk: vault.publicKeyJwk,
+                  encryptedPrivateKey: vault.encryptedPrivateKey,
+                  kdf: vault.kdf
+                })
+              });
+              const migrated = await migration.json().catch(() => ({}));
+              if (!migration.ok) {
+                if (msgDiv) msgDiv.textContent = migrated.error || "Vault migration failed";
+                return;
+              }
+              await window.KIKeyStore.save({
+                username: usernameInput,
+                privateKey: vault.privateKey,
+                vault: {
+                  username: usernameInput,
+                  vaultVersion: 1,
+                  publicKeyJwk: vault.publicKeyJwk,
+                  encryptedPrivateKey: vault.encryptedPrivateKey,
+                  kdf: { kek: vault.kdf.kek }
+                }
+              });
+            }
+          } else {
+            // One derivation gives us the auth key now AND the means to unlock the vault below.
+            const login = await window.KICrypto.beginLogin(passwordInput, params.kdf.auth);
+            const response = await fetch("/sign-in", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ usernameText: usernameInput, authKey: login.authKey })
+            });
+            const result = await response.json();
+            if (!response.ok) {
+              if (msgDiv) msgDiv.textContent = result.error || "Sign in failed";
+              return;
+            }
+
+            // The session cookie now exists, so /vault is reachable. Unlock while the
+            // password is still in scope. Failure here is non-fatal: the document page
+            // falls back to its own "Unlock your vault" prompt.
+            try {
+              const vaultRes = await fetch("/vault");
+              if (vaultRes.ok) {
+                const vault = await vaultRes.json();
+                const privateKey = await login.unlock(usernameInput, vault);
+                await window.KIKeyStore.save({ username: usernameInput, privateKey, vault });
+              }
+            } catch (unlockError) {
+              console.warn("Could not unlock vault during sign-in:", unlockError);
+            }
+          }
+
+          sessionStorage.setItem("activeUser", usernameInput);
+          window.location.href = "/document-upload";
         } catch (error) {
           console.log(error);
-          const msgDiv2 = document.getElementById("signin-msg");
-          if (msgDiv2) msgDiv2.textContent = "sign in failed";
+          if (msgDiv) msgDiv.textContent = "Sign in failed";
         }
       });
 

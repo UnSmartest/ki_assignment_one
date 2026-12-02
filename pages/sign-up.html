@@ -59,16 +59,9 @@
       </div>
     </div>
 
-   <script>
-        /* 
-        I have a big problem. 
-        Storing the user data in JSON format into a JSON file
-        requires a function available to NodeJS but not browser JS.
-        As such, let's propose the idea : broswer store JSON data in localStorage,
-        a javascript gets the user data from localStorage and puts it into the userDB.json.
-        localStorage is not a thing in Node.js
-        You cannot import. So, I guess we're just doing this the HTTP Req/Res way, huh.
-        */
+    <script src="/crypto-client.js"></script>
+    <script src="/key-store.js"></script>
+    <script>
         const form = document.querySelector("form");
 
         form.addEventListener("submit", async (e) => {
@@ -84,14 +77,39 @@
                 msgDiv.textContent = "Values in 'Password' and 'Confirm password' do not match.";
                 return;
             }
+            if (!window.KICrypto) {
+                msgDiv.textContent = "This browser does not support Web Crypto.";
+                return;
+            }
 
-            const userData = new FormData(form);
             try {
+                msgDiv.textContent = "Generating your encryption keys...";
+                const vault = await window.KICrypto.createVault(passText, userText);
                 const response = await fetch("/sign-up", {
                     method: "POST",
-                    body: new URLSearchParams(userData)
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        usernameText: userText,
+                        authKey: vault.authKey,
+                        publicKeyJwk: vault.publicKeyJwk,
+                        encryptedPrivateKey: vault.encryptedPrivateKey,
+                        kdf: vault.kdf
+                    })
                 });
                 if (response.ok) {
+                    // We just created the vault, so the unlocked key is already in memory:
+                    // hand it to the next page instead of making the user re-type the password.
+                    await window.KIKeyStore.save({
+                        username: userText,
+                        privateKey: vault.privateKey,
+                        vault: {
+                            username: userText,
+                            vaultVersion: 1,
+                            publicKeyJwk: vault.publicKeyJwk,
+                            encryptedPrivateKey: vault.encryptedPrivateKey,
+                            kdf: { kek: vault.kdf.kek }
+                        }
+                    });
                     sessionStorage.setItem("activeUser", userText);
                     window.location.replace("/document-upload");
                 } else {
@@ -100,6 +118,7 @@
                 }
             } catch (error) {
                 console.error(error);
+                msgDiv.textContent = "Sign up failed";
             }
         })
 

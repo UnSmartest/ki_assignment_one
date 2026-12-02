@@ -1,0 +1,10 @@
+node_modules/
+.e2e-tmp/
+__pycache__/
+*.pyc
+/data/
+/encrypted/
+/user_uploads/
+crypto_log.txt
+crypto_state.txt
+*.log
