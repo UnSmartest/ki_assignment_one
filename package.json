@@ -6,7 +6,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "busboy": "^1.6.0"
+    "busboy": "^1.6.0",
+    "pdf-lib": "^1.17.1"
   },
   "pythonDependencies": [
     "pycryptodome"

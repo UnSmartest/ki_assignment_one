@@ -134,6 +134,10 @@
         if (kdfPart.info !== expected) throw new Error("Unexpected KDF label");
     }
 
+    function signingAad(username) {
+        return `vault-sign|${username}|v1`;
+    }
+
     // password -> KEK for either scheme. `master` is optional: if the caller already
     // ran PBKDF2 for the same salt/iterations, it is reused instead of recomputed.
     async function kekFromKdf(password, kekInfo, master) {
@@ -210,7 +214,7 @@
         const privateKey = await importPrivateKey(privateKeyBytes);
         new Uint8Array(privateKeyBytes).fill(0);
 
-        return {
+        const result = {
             authKey,
             publicKeyJwk,
             encryptedPrivateKey: {
@@ -227,6 +231,32 @@
             },
             privateKey // local use only; never send this to the server
         };
+
+        if (root.KIPdfSign) {
+            const signingMaterial = await root.KIPdfSign.generateSigningMaterial(username);
+            const signingIv = randomBytes(12);
+            const encryptedSigningPrivateKey = await subtle.encrypt(
+                {
+                    name: "AES-GCM",
+                    iv: signingIv,
+                    additionalData: aad(signingAad(username))
+                },
+                kek,
+                signingMaterial.privateKeyPkcs8
+            );
+            new Uint8Array(signingMaterial.privateKeyPkcs8).fill(0);
+            result.signingPublicKeyJwk = signingMaterial.publicKeyJwk;
+            result.signingCertDer = b64(signingMaterial.certDer);
+            result.encryptedSigningPrivateKey = {
+                alg: "AES-GCM",
+                iv: b64(signingIv),
+                ciphertext: b64(encryptedSigningPrivateKey),
+                version: 1
+            };
+            result.signingPrivateKey = signingMaterial.privateKey;
+        }
+
+        return result;
     }
 
     function importPrivateKey(pkcs8Bytes) {
@@ -255,6 +285,23 @@
         return key;
     }
 
+    async function unlockVaultSigningKey(password, username, vaultRecord, master) {
+        if (!vaultRecord.encryptedSigningPrivateKey || !root.KIPdfSign) return null;
+        const kek = await kekFromKdf(password, vaultRecord.kdf.kek, master);
+        const pkcs8Bytes = await subtle.decrypt(
+            {
+                name: "AES-GCM",
+                iv: unb64(vaultRecord.encryptedSigningPrivateKey.iv),
+                additionalData: aad(signingAad(username))
+            },
+            kek,
+            unb64(vaultRecord.encryptedSigningPrivateKey.ciphertext)
+        );
+        const key = await root.KIPdfSign.importSigningPrivateKey(pkcs8Bytes);
+        new Uint8Array(pkcs8Bytes).fill(0);
+        return key;
+    }
+
     // Sign-in helper: derives the auth key AND keeps what is needed to unlock the vault
     // afterwards, so the password only has to be typed once. For v2 accounts this costs a
     // single PBKDF2 run; for v1 (two-salt) accounts it falls back to the old two runs.
@@ -262,7 +309,8 @@
         if (!authKdf.info) {
             return {
                 authKey: await deriveAuthKey(password, authKdf.salt, authKdf.iterations),
-                unlock: (username, vaultRecord) => unlockVault(password, username, vaultRecord)
+                unlock: (username, vaultRecord) => unlockVault(password, username, vaultRecord),
+                unlockSigning: (username, vaultRecord) => unlockVaultSigningKey(password, username, vaultRecord)
             };
         }
         assertInfo(authKdf, INFO_AUTH);
@@ -274,6 +322,12 @@
                 const sameParams = k.salt === authKdf.salt &&
                     Number(k.iterations) === Number(authKdf.iterations);
                 return unlockVault(password, username, vaultRecord, sameParams ? master : undefined);
+            },
+            unlockSigning: (username, vaultRecord) => {
+                const k = vaultRecord.kdf.kek;
+                const sameParams = k.salt === authKdf.salt &&
+                    Number(k.iterations) === Number(authKdf.iterations);
+                return unlockVaultSigningKey(password, username, vaultRecord, sameParams ? master : undefined);
             }
         };
     }
@@ -363,6 +417,7 @@
         beginLogin,
         createVault,
         unlockVault,
+        unlockVaultSigningKey,
         encryptJson,
         decryptJson,
         encryptFile,

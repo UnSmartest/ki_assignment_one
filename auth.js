@@ -115,6 +115,17 @@ export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, u
         return Object.fromEntries(new URLSearchParams(body));
     }
 
+    function validSigning(payload) {
+        const enc = payload.encryptedSigningPrivateKey;
+        if (!enc && !payload.signingPublicKeyJwk && !payload.signingCertDer) return true;
+        return payload.signingPublicKeyJwk?.kty === "RSA" &&
+            typeof payload.signingCertDer === "string" &&
+            payload.signingCertDer.length > 100 &&
+            enc?.alg === "AES-GCM" &&
+            typeof enc.iv === "string" &&
+            typeof enc.ciphertext === "string";
+    }
+
     function validVault(payload) {
         const kdf = payload.kdf || {};
         const enc = payload.encryptedPrivateKey || {};
@@ -126,7 +137,8 @@ export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, u
             typeof enc.ciphertext === "string" &&
             enc.alg === "AES-GCM" &&
             kdf.kek && typeof kdf.kek.salt === "string" && Number(kdf.kek.iterations) >= 1000 &&
-            kdf.auth && typeof kdf.auth.salt === "string" && Number(kdf.auth.iterations) >= 1000;
+            kdf.auth && typeof kdf.auth.salt === "string" && Number(kdf.auth.iterations) >= 1000 &&
+            validSigning(payload);
     }
 
     async function signUp(body, req, res) {
@@ -142,7 +154,7 @@ export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, u
         }
 
         if (!db.users) db.users = [];
-        db.users.push({
+        const user = {
             usernameText,
             passwordHash: hashPassword(payload.authKey),
             publicKeyJwk: payload.publicKeyJwk,
@@ -150,7 +162,14 @@ export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, u
             kdf: payload.kdf,
             vaultVersion: 1,
             createdAt: new Date().toISOString()
-        });
+        };
+        if (payload.signingPublicKeyJwk) {
+            user.signingPublicKeyJwk = payload.signingPublicKeyJwk;
+            user.signingCertDer = payload.signingCertDer;
+            user.encryptedSigningPrivateKey = payload.encryptedSigningPrivateKey;
+            user.signingVersion = 1;
+        }
+        db.users.push(user);
         writeJson(userDbPath, db);
 
         setSessionCookie(res, createSession(usernameText));
@@ -236,13 +255,20 @@ export function createAuthRoutes({ readJson, writeJson, runPython, userDbPath, u
                 send(res, 409, { error: "Vault is not set up", needsMigration: true });
                 return true;
             }
-            send(res, 200, {
+            const vault = {
                 username: me,
                 vaultVersion: user.vaultVersion || 1,
                 publicKeyJwk: user.publicKeyJwk,
                 encryptedPrivateKey: user.encryptedPrivateKey,
                 kdf: { kek: user.kdf.kek }
-            });
+            };
+            if (user.signingPublicKeyJwk) {
+                vault.signingPublicKeyJwk = user.signingPublicKeyJwk;
+                vault.signingCertDer = user.signingCertDer;
+                vault.encryptedSigningPrivateKey = user.encryptedSigningPrivateKey;
+                vault.signingVersion = user.signingVersion || 1;
+            }
+            send(res, 200, vault);
             return true;
         }
         if (req.method === "GET" && req.url === "/me") {

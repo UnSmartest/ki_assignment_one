@@ -250,6 +250,8 @@
         <button type="button" class="tab-btn" data-tab="document">Documents</button>
         <button type="button" class="tab-btn" data-tab="view-other-users">View Other Users</button>
         <button type="button" class="tab-btn" data-tab="view-requests">View Requests</button>
+        <button type="button" class="tab-btn" data-tab="send-file">Send File</button>
+        <button type="button" class="tab-btn" data-tab="received-files">View Received File</button>
       </div>
       
       <div id="form">
@@ -526,6 +528,42 @@
             <p class="empty-requests">No incoming view request yet.</p>
           </div>
          </div>
+
+        <div class="tab-content" id="send-file">
+          <div class="section-header">
+            <h2>Send File</h2>
+          </div>
+          <p style="color:#555;font-size:14px;">Send an owner-signed PDF to another user. The recipient can verify the embedded signature before opening it.</p>
+          <div id="send-file-msg" class="error-msg"></div>
+          <table>
+            <tr>
+              <td>Signed PDF:</td>
+              <td><select id="send-file-select"></select></td>
+            </tr>
+            <tr>
+              <td>Recipient:</td>
+              <td><select id="send-recipient-select"></select></td>
+            </tr>
+          </table>
+          <div class="section-footer">
+            <button type="button" class="save-btn" id="send-file-btn">Send signed file</button>
+          </div>
+        </div>
+
+        <div class="tab-content" id="received-files">
+          <div class="section-header">
+            <h2>View Received File</h2>
+          </div>
+          <div id="received-files-list">
+            <p class="empty-requests">No received files yet.</p>
+          </div>
+          <div class="section-header">
+            <h2>Sent Files</h2>
+          </div>
+          <div id="sent-files-list">
+            <p class="empty-requests">No sent files yet.</p>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -536,6 +574,8 @@
       </div>
     </div>
 
+    <script src="/pdf-lib.js"></script>
+    <script src="/pdf-sign.js"></script>
     <script src="/crypto-client.js"></script>
     <script src="/key-store.js"></script>
     <script>
@@ -547,10 +587,12 @@
       }
 
       let unlockedPrivateKey = null;
+      let unlockedSigningKey = null;
       let vaultRecord = null;
       let unlockPromise = null;
       let activeBlobUrl = null;
       const fileIds = {};
+      const fileMeta = {};
 
       // If the server session is gone/expired, send the user back to sign-in
       const _fetch = window.fetch;
@@ -589,7 +631,9 @@
         const saved = await window.KIKeyStore.load(activeUser);
         if (!saved) return false;
         unlockedPrivateKey = saved.privateKey;
+        unlockedSigningKey = saved.signingPrivateKey || null;
         vaultRecord = saved.vault;
+        if (!unlockedSigningKey && saved.vault?.encryptedSigningPrivateKey) return false;
         return true;
       }
 
@@ -625,7 +669,16 @@
               if (!res.ok) throw new Error("vault unavailable");
               const record = await res.json();
               unlockedPrivateKey = await window.KICrypto.unlockVault(input.value, activeUser, record);
+              unlockedSigningKey = await window.KICrypto
+                .unlockVaultSigningKey(input.value, activeUser, record)
+                .catch(() => null);
               vaultRecord = record;
+              await window.KIKeyStore.save({
+                username: activeUser,
+                privateKey: unlockedPrivateKey,
+                signingPrivateKey: unlockedSigningKey,
+                vault: record
+              });
               overlay.remove();
               unlockPromise = null;
               resolve();
@@ -651,6 +704,8 @@
 
           if(btn.dataset.tab === "view-other-users") {loadOtherUsers(); loadApprovedAccess();}
           if(btn.dataset.tab === "view-requests") loadViewRequests();
+          if(btn.dataset.tab === "send-file") loadSendFileOptions();
+          if(btn.dataset.tab === "received-files") loadTransfers();
         });
       });
 
@@ -1162,7 +1217,7 @@
                 errorDiv.textContent = `Upload failed for ${f}: ${upData.error || up.status}`;
                 return;
               }
-              showFile(f, upData.file.filename, upData.file.id);
+              showFile(f, upData.file.filename, upData.file.id, upData.file);
             }
           }
         } catch (e) {
@@ -1197,9 +1252,10 @@
         } catch (e) { /* very old browser: fall back to the text next to the buttons */ }
       }
 
-      function showFile(field, filename, fileId) {
+      function showFile(field, filename, fileId, file = null) {
         uploadedNames[field] = filename;
         if (fileId) fileIds[field] = fileId;
+        if (file) fileMeta[field] = file;
         setInputName(field, filename);
         const div = document.getElementById(`file-${field}`);
         div.style.display = 'flex';
@@ -1215,12 +1271,32 @@
           }
           viewFile(fileIds[field]);
         });
+        div.append(viewBtn);
+
+        const meta = fileMeta[field] || {};
+        if (meta.mime === 'application/pdf') {
+          if (meta.signed) {
+            const badge = document.createElement('span');
+            badge.textContent = 'Signed';
+            badge.style.cssText = 'background:#e8f5e9;color:#1b5e20;border:1px solid #a5d6a7;padding:3px 8px;border-radius:12px;font-size:12px;';
+            div.append(badge);
+          } else {
+            const signBtn = document.createElement('button');
+            signBtn.type = 'button';
+            signBtn.className = 'view-btn';
+            signBtn.style.background = '#6a1b9a';
+            signBtn.textContent = 'Sign';
+            signBtn.addEventListener('click', () => signFile(field));
+            div.append(signBtn);
+          }
+        }
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'delete-btn';
         delBtn.textContent = 'Delete';
         delBtn.addEventListener('click', () => deleteFile(field));
-        div.append(viewBtn, delBtn);
+        div.append(delBtn);
       }
 
       // When the user picks a NEW file, it is no longer the stored one
@@ -1271,12 +1347,32 @@
             `file|${meta.filename}|${meta.field}|v1`
           );
 
+          let verification = null;
+          if (meta.signature && window.KIPdfSign) {
+            try {
+              let expectedCertB64 = meta.signature.certB64;
+              const usersRes = await fetch('/users');
+              if (usersRes.ok) {
+                const usersData = await usersRes.json();
+                const ownerRecord = (usersData.users || []).find(user => user.usernameText === meta.owner);
+                if (ownerRecord?.signingCertDer) expectedCertB64 = ownerRecord.signingCertDer;
+              }
+              verification = await window.KIPdfSign.verifyPdf(
+                plaintext,
+                { certDer: window.KIPdfSign.unb64(expectedCertB64) }
+              );
+            } catch (error) {
+              verification = { valid: false, reason: error.message };
+            }
+          }
+
           if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
           const blob = new Blob([plaintext], { type: meta.mime || 'application/octet-stream' });
           const url = URL.createObjectURL(blob);
           activeBlobUrl = url;
 
-          let content = `<h3>${meta.filename}</h3>`;
+          let content = `<h3>${escapeHtml(meta.filename)}</h3>`;
+          if (verification) content += signatureBanner(verification, meta.owner);
           if ((meta.mime || '').startsWith('image/')) {
             content += `<img src="${url}" style="max-width:100%; max-height:400px;" alt="${meta.filename}"/>`;
           } else if ((meta.mime || '').startsWith('video/')) {
@@ -1294,6 +1390,292 @@
           alert(error.message || 'Could not decrypt file');
         }
       }
+      function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, ch => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+      }
+
+      function formatDate(value) {
+        if (!value) return 'unknown time';
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+      }
+
+      function signatureBanner(result, expectedSender) {
+        if (result.valid) {
+          return `<div style="background:#e8f5e9;border:1px solid #a5d6a7;color:#1b5e20;padding:10px;border-radius:6px;margin:8px 0;">
+            <strong>Signature verified.</strong> Signer: ${escapeHtml(result.signer || expectedSender || 'unknown')}.
+            ${expectedSender ? `Sent by account: ${escapeHtml(expectedSender)}.` : ''}
+            Signed at: ${escapeHtml(formatDate(result.signedAt))}.
+          </div>`;
+        }
+        return `<div style="background:#ffebee;border:1px solid #ef9a9a;color:#b71c1c;padding:10px;border-radius:6px;margin:8px 0;">
+          <strong>Signature verification failed.</strong> ${escapeHtml(result.reason || 'The embedded signature is not valid.')}
+        </div>`;
+      }
+
+      async function decryptFileById(fileId) {
+        const metaRes = await fetch(`/files/${encodeURIComponent(fileId)}/meta`);
+        const meta = await metaRes.json();
+        if (!metaRes.ok) throw new Error(meta.error || 'File not found');
+        const contentRes = await fetch(`/files/${encodeURIComponent(fileId)}/content`);
+        if (!contentRes.ok) throw new Error('Could not download file');
+        const ciphertext = await contentRes.arrayBuffer();
+        const plaintext = await window.KICrypto.decryptFile(
+          ciphertext,
+          meta.iv,
+          meta.wrappedDek,
+          unlockedPrivateKey,
+          `file|${meta.filename}|${meta.field}|v1`
+        );
+        return { meta, plaintext };
+      }
+
+      window.signFile = async function(field) {
+        const fileId = fileIds[field];
+        if (!fileId) {
+          alert('File is not available yet.');
+          return;
+        }
+        if (!window.KIPdfSign) {
+          alert('PDF signing is not available.');
+          return;
+        }
+        try {
+          await ensureVaultUnlocked();
+          if (!unlockedSigningKey || !vaultRecord?.signingCertDer) {
+            alert('Signing key is not available. Please sign in again.');
+            return;
+          }
+          const { meta, plaintext } = await decryptFileById(fileId);
+          if (meta.signed) {
+            alert('This file is already signed.');
+            return;
+          }
+          const signed = await window.KIPdfSign.signPdf(plaintext, {
+            privateKey: unlockedSigningKey,
+            certDer: window.KIPdfSign.unb64(vaultRecord.signingCertDer),
+            signer: activeUser
+          });
+          const signedFile = new File([signed.bytes], meta.filename, { type: 'application/pdf' });
+          const encrypted = await window.KICrypto.encryptFile(
+            signedFile,
+            vaultRecord.publicKeyJwk,
+            `file|${meta.filename}|${meta.field}|v1`
+          );
+          const signature = {
+            alg: 'CMS-SHA256-RSA',
+            signer: activeUser,
+            signedAt: signed.signedAt.toISOString(),
+            certB64: vaultRecord.signingCertDer,
+            documentHash: window.KIPdfSign.b64(signed.documentHash)
+          };
+          const fd = new FormData();
+          fd.append('filename', meta.filename);
+          fd.append('iv', encrypted.iv);
+          fd.append('wrappedDek', encrypted.wrappedDek);
+          fd.append('alg', encrypted.alg);
+          fd.append('version', String(encrypted.version));
+          fd.append('signature', JSON.stringify(signature));
+          fd.append('ciphertext', new Blob([encrypted.ciphertext]), 'ciphertext.bin');
+          const response = await fetch(`/files/${encodeURIComponent(fileId)}/sign`, {
+            method: 'POST',
+            body: fd
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error || 'Signing failed');
+          fileMeta[field] = data.file;
+          showFile(field, data.file.filename, data.file.id, data.file);
+          await loadUserData();
+          alert('PDF signed and uploaded successfully.');
+        } catch (error) {
+          console.error('signFile failed', error);
+          alert(error.message || 'Could not sign PDF');
+        }
+      };
+
+      let availableSignedFiles = [];
+      let availableRecipients = [];
+
+      async function loadSendFileOptions() {
+        const msg = document.getElementById('send-file-msg');
+        msg.textContent = '';
+        try {
+          await ensureVaultUnlocked();
+          const [filesRes, usersRes] = await Promise.all([fetch('/files'), fetch('/users')]);
+          const filesData = await filesRes.json();
+          const usersData = await usersRes.json();
+          if (!filesRes.ok) throw new Error(filesData.error || 'Could not load files');
+          if (!usersRes.ok) throw new Error(usersData.error || 'Could not load users');
+
+          availableSignedFiles = (filesData.files || []).filter(file =>
+            file.signed && file.mime === 'application/pdf'
+          );
+          availableRecipients = (usersData.users || []).filter(user =>
+            user.usernameText !== activeUser && user.publicKeyJwk
+          );
+
+          const fileSelect = document.getElementById('send-file-select');
+          const recipientSelect = document.getElementById('send-recipient-select');
+          fileSelect.innerHTML = '';
+          recipientSelect.innerHTML = '';
+
+          if (availableSignedFiles.length === 0) {
+            fileSelect.innerHTML = '<option value="">No signed PDFs yet — sign one in Documents</option>';
+          } else {
+            availableSignedFiles.forEach(file => {
+              const option = document.createElement('option');
+              option.value = file.id;
+              option.textContent = `${file.filename} (${file.field})`;
+              fileSelect.appendChild(option);
+            });
+          }
+
+          if (availableRecipients.length === 0) {
+            recipientSelect.innerHTML = '<option value="">No eligible recipients</option>';
+          } else {
+            availableRecipients.forEach(user => {
+              const option = document.createElement('option');
+              option.value = user.usernameText;
+              option.textContent = user.usernameText;
+              recipientSelect.appendChild(option);
+            });
+          }
+        } catch (error) {
+          msg.textContent = error.message || 'Could not load send options';
+        }
+      }
+
+      document.getElementById('send-file-btn').addEventListener('click', async () => {
+        const msg = document.getElementById('send-file-msg');
+        msg.textContent = '';
+        const fileId = document.getElementById('send-file-select').value;
+        const recipient = document.getElementById('send-recipient-select').value;
+        const recipientUser = availableRecipients.find(user => user.usernameText === recipient);
+        if (!fileId || !recipientUser) {
+          msg.textContent = 'Choose a signed PDF and a recipient.';
+          return;
+        }
+        try {
+          await ensureVaultUnlocked();
+          const metaRes = await fetch(`/files/${encodeURIComponent(fileId)}/meta`);
+          const meta = await metaRes.json();
+          if (!metaRes.ok) throw new Error(meta.error || 'File not found');
+          if (!meta.signed) throw new Error('Sign the PDF before sending it.');
+          const wrappedDek = await window.KICrypto.rewrapDek(
+            meta.wrappedDek,
+            unlockedPrivateKey,
+            recipientUser.publicKeyJwk
+          );
+          const response = await fetch('/transfers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileId, recipient, wrappedDek })
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error || 'Could not send file');
+          msg.style.color = 'green';
+          msg.textContent = `Sent ${meta.filename} to ${recipient}.`;
+          await loadTransfers();
+        } catch (error) {
+          console.error('send file failed', error);
+          msg.style.color = 'red';
+          msg.textContent = error.message || 'Could not send file';
+        }
+      });
+
+      function transferCard(transfer, direction) {
+        const item = document.createElement('div');
+        item.className = 'view-request-item';
+        const info = document.createElement('div');
+        info.className = 'view-request-info';
+        const title = document.createElement('span');
+        title.className = 'view-request-username';
+        title.textContent = transfer.filename;
+        const description = document.createElement('span');
+        description.className = 'view-request-description';
+        const signer = transfer.signature?.signer || 'unknown';
+        description.textContent = direction === 'incoming'
+          ? ` signed by ${signer}, from ${transfer.sender}, sent ${formatDate(transfer.sentAt)}`
+          : ` sent to ${transfer.recipient}, signed by ${signer}, sent ${formatDate(transfer.sentAt)}`;
+        info.append(title, description);
+        const actions = document.createElement('div');
+        actions.className = 'view-request-actions';
+        if (direction === 'incoming') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'view-btn';
+          button.textContent = 'Verify & View';
+          button.addEventListener('click', () => viewReceivedFile(transfer.id));
+          actions.appendChild(button);
+        }
+        item.append(info, actions);
+        return item;
+      }
+
+      async function loadTransfers() {
+        const incomingContainer = document.getElementById('received-files-list');
+        const outgoingContainer = document.getElementById('sent-files-list');
+        try {
+          const response = await fetch('/transfers');
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not load transfers');
+          incomingContainer.innerHTML = '';
+          outgoingContainer.innerHTML = '';
+          if (!(data.incoming || []).length) {
+            incomingContainer.innerHTML = '<p class="empty-requests">No received files yet.</p>';
+          } else {
+            data.incoming.forEach(transfer => incomingContainer.appendChild(transferCard(transfer, 'incoming')));
+          }
+          if (!(data.outgoing || []).length) {
+            outgoingContainer.innerHTML = '<p class="empty-requests">No sent files yet.</p>';
+          } else {
+            data.outgoing.forEach(transfer => outgoingContainer.appendChild(transferCard(transfer, 'outgoing')));
+          }
+        } catch (error) {
+          incomingContainer.innerHTML = `<p class="empty-requests">${escapeHtml(error.message || 'Could not load transfers')}</p>`;
+          outgoingContainer.innerHTML = '';
+        }
+      }
+
+      async function viewReceivedFile(transferId) {
+        try {
+          await ensureVaultUnlocked();
+          const metaRes = await fetch(`/transfers/${encodeURIComponent(transferId)}/meta`);
+          const meta = await metaRes.json();
+          if (!metaRes.ok) throw new Error(meta.error || 'Transfer not found');
+          const contentRes = await fetch(`/transfers/${encodeURIComponent(transferId)}/content`);
+          if (!contentRes.ok) throw new Error('Could not download received file');
+          const ciphertext = await contentRes.arrayBuffer();
+          const plaintext = await window.KICrypto.decryptFile(
+            ciphertext,
+            meta.iv,
+            meta.wrappedDek,
+            unlockedPrivateKey,
+            `file|${meta.filename}|${meta.field}|v1`
+          );
+          const expectedCert = meta.senderSigningCertDer || meta.signature?.certB64;
+          const verification = await window.KIPdfSign.verifyPdf(
+            plaintext,
+            { certDer: window.KIPdfSign.unb64(expectedCert) }
+          );
+
+          if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+          const blob = new Blob([plaintext], { type: 'application/pdf' });
+          const url = URL.createObjectURL(blob);
+          activeBlobUrl = url;
+          const modalBody = document.getElementById('modalBody');
+          modalBody.innerHTML = `<h3>${escapeHtml(meta.filename)}</h3>` +
+            signatureBanner(verification, meta.sender) +
+            `<iframe src="${url}" style="width:100%; height:520px;" frameborder="0"></iframe>`;
+          document.getElementById('fileModal').style.display = 'block';
+        } catch (error) {
+          console.error('viewReceivedFile failed', error);
+          alert(error.message || 'Could not verify received file');
+        }
+      }
+
       window.deleteFile = async function(field) {
         if (!confirm('Delete this file?')) return;
         const fileId = fileIds[field];
@@ -1308,6 +1690,7 @@
         document.getElementById(`file-${field}`).style.display = 'none';
         uploadedNames[field] = null;
         delete fileIds[field];
+        delete fileMeta[field];
         delete document.getElementById(field).dataset.stored;
         document.getElementById(field).value = '';
       }
@@ -1407,7 +1790,7 @@
           const filesRes = await fetch('/files');
           const filesData = await filesRes.json();
           if (filesRes.ok && (filesData.files || []).length) {
-            filesData.files.forEach(file => showFile(file.field, file.filename, file.id));
+            filesData.files.forEach(file => showFile(file.field, file.filename, file.id, file));
             lockDocs(true);
           } else if (data.sections && data.sections.documents && data.sections.documents.saved) {
             lockDocs(true);

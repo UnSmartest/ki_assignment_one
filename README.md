@@ -52,11 +52,9 @@ content-type is usually either "text/html" or "application/json" <br>
 .pipe(res) returns what fs reads <br>
 (fs is the file manager from NodeJS that doesn't exist in Web JavaScript, which is why we need server.js) <br>
 
-# Testing:
-
-## Session-Based Authentication Test:
+# Testing (test cases on auth session, crypto client, pdf signing, and vault signing):
 Run: 
-`pnpm vitest run auth.session.test.js`
+`pnpm vitest run`
 
 ## AI Disclosure:
 - https://claude.ai/share/d3b6786c-e4a9-4f5e-b205-150546b3352b 

@@ -9,7 +9,7 @@ const subtle = globalThis.crypto.subtle;
 const FAST = 1000; // PBKDF2 iterations: tests don't need production cost
 
 beforeAll(() => {
-    const source = readFileSync(new URL("./pages/crypto-client.js", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../pages/crypto-client.js", import.meta.url), "utf8");
     const module = { exports: {} };
     new Function("module", source)(module);
     KI = module.exports;

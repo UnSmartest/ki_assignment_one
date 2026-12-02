@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAuthRoutes, hashPassword, verifyPasswordHash } from "./auth.js";
+import { createAuthRoutes, hashPassword, verifyPasswordHash } from "../auth.js";
 
 const USERNAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const SESSION_TTL_MS = 30 * 60 * 1000;

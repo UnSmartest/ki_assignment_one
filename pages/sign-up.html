@@ -59,6 +59,8 @@
       </div>
     </div>
 
+    <script src="/pdf-lib.js"></script>
+    <script src="/pdf-sign.js"></script>
     <script src="/crypto-client.js"></script>
     <script src="/key-store.js"></script>
     <script>
@@ -93,7 +95,10 @@
                         authKey: vault.authKey,
                         publicKeyJwk: vault.publicKeyJwk,
                         encryptedPrivateKey: vault.encryptedPrivateKey,
-                        kdf: vault.kdf
+                        kdf: vault.kdf,
+                        signingPublicKeyJwk: vault.signingPublicKeyJwk,
+                        signingCertDer: vault.signingCertDer,
+                        encryptedSigningPrivateKey: vault.encryptedSigningPrivateKey
                     })
                 });
                 if (response.ok) {
@@ -102,11 +107,15 @@
                     await window.KIKeyStore.save({
                         username: userText,
                         privateKey: vault.privateKey,
+                        signingPrivateKey: vault.signingPrivateKey,
                         vault: {
                             username: userText,
                             vaultVersion: 1,
                             publicKeyJwk: vault.publicKeyJwk,
                             encryptedPrivateKey: vault.encryptedPrivateKey,
+                            signingPublicKeyJwk: vault.signingPublicKeyJwk,
+                            signingCertDer: vault.signingCertDer,
+                            encryptedSigningPrivateKey: vault.encryptedSigningPrivateKey,
                             kdf: { kek: vault.kdf.kek }
                         }
                     });

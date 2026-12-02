@@ -12,6 +12,7 @@ const userDbPath = "./data/userDB.json";
 const viewRequestsPath = "./data/viewRequests.json";
 const sectionsPath = "./data/sections.json";
 const filesPath = "./data/files.json";
+const transfersPath = "./data/transfers.json";
 
 const signUpPath = "./pages/sign-up.html";
 const testPath = "./pages/test.html";
@@ -19,10 +20,13 @@ const signInPath = "./pages/sign-in.html";
 const documentPath = "./pages/document-upload.html";
 const cryptoClientPath = "./pages/crypto-client.js";
 const keyStorePath = "./pages/key-store.js";
+const pdfSignPath = "./pages/pdf-sign.js";
+const pdfLibPath = "./node_modules/pdf-lib/dist/pdf-lib.min.js";
 
 const userUploadsFolder = "./user_uploads";
 const encryptedFolder = "./encrypted";
 const filesFolder = "./encrypted/files";
+const transfersFolder = "./encrypted/transfers";
 const stylepath = "./pages/style.css";
 const SECTIONS = ["personal", "academic", "parent", "documents"];
 
@@ -45,6 +49,7 @@ ensurePrivateDir("./encrypted/AES");
 ensurePrivateDir("./encrypted/DES");
 ensurePrivateDir("./encrypted/RC4");
 ensurePrivateDir(filesFolder);
+ensurePrivateDir(transfersFolder);
 
 if (!fs.existsSync(userDbPath)) {
     fs.writeFileSync(userDbPath, JSON.stringify({ users: [] }, null, 2));
@@ -58,15 +63,18 @@ if (!fs.existsSync(sectionsPath)) {
 if (!fs.existsSync(filesPath)) {
     fs.writeFileSync(filesPath, JSON.stringify({ files: [] }, null, 2));
 }
+if (!fs.existsSync(transfersPath)) {
+    fs.writeFileSync(transfersPath, JSON.stringify({ transfers: [] }, null, 2));
+}
 
 function hardenDataPermissions() {
-    for (const dir of ["./data", "./data/key", "./user_uploads", "./encrypted", "./encrypted/AES", "./encrypted/DES", "./encrypted/RC4", filesFolder]) {
+    for (const dir of ["./data", "./data/key", "./user_uploads", "./encrypted", "./encrypted/AES", "./encrypted/DES", "./encrypted/RC4", filesFolder, transfersFolder]) {
         try { fs.chmodSync(dir, 0o700); } catch { }
     }
-    for (const file of [userDbPath, viewRequestsPath, sectionsPath, filesPath]) {
+    for (const file of [userDbPath, viewRequestsPath, sectionsPath, filesPath, transfersPath]) {
         securePrivateFile(file);
     }
-    for (const dir of ["./data/key", "./data", filesFolder]) {
+    for (const dir of ["./data/key", "./data", filesFolder, transfersFolder]) {
         if (!fs.existsSync(dir)) continue;
         for (const name of fs.readdirSync(dir)) {
             const target = path.join(dir, name);
@@ -154,6 +162,17 @@ function findUser(username) {
     return (readJson(userDbPath).users || []).find(user => user.usernameText === username);
 }
 
+function validSigningPayload(payload) {
+    const enc = payload?.encryptedSigningPrivateKey;
+    if (!enc && !payload?.signingPublicKeyJwk && !payload?.signingCertDer) return true;
+    return payload?.signingPublicKeyJwk?.kty === "RSA" &&
+        typeof payload.signingCertDer === "string" &&
+        payload.signingCertDer.length > 100 &&
+        enc?.alg === "AES-GCM" &&
+        typeof enc.iv === "string" &&
+        typeof enc.ciphertext === "string";
+}
+
 function validVaultPayload(payload) {
     const kdf = payload?.kdf || {};
     const enc = payload?.encryptedPrivateKey || {};
@@ -164,7 +183,8 @@ function validVaultPayload(payload) {
         typeof enc.iv === "string" &&
         typeof enc.ciphertext === "string" &&
         kdf.kek && typeof kdf.kek.salt === "string" && Number(kdf.kek.iterations) >= 1000 &&
-        kdf.auth && typeof kdf.auth.salt === "string" && Number(kdf.auth.iterations) >= 1000;
+        kdf.auth && typeof kdf.auth.salt === "string" && Number(kdf.auth.iterations) >= 1000 &&
+        validSigningPayload(payload);
 }
 
 function findFile(fileId) {
@@ -194,7 +214,9 @@ function publicFileMeta(file, wrappedDek) {
         iv: file.iv,
         wrappedDek,
         alg: file.alg,
-        version: file.version
+        version: file.version,
+        signed: Boolean(file.signed),
+        signature: file.signature || null
     };
 }
 
@@ -214,6 +236,16 @@ const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/key-store.js") {
         res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
         fs.createReadStream(keyStorePath).pipe(res);
+        return;
+    }
+    if (req.method === "GET" && req.url === "/pdf-sign.js") {
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        fs.createReadStream(pdfSignPath).pipe(res);
+        return;
+    }
+    if (req.method === "GET" && req.url === "/pdf-lib.js") {
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        fs.createReadStream(pdfLibPath).pipe(res);
         return;
     }
     if (req.method === "GET" && req.url.startsWith("/img/")) {
@@ -250,7 +282,11 @@ const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/users") {
         const me = requireAuth(req, res);
         if (!me) return;
-        const names = (readJson(userDbPath).users || []).map(user => ({ usernameText: user.usernameText }));
+        const names = (readJson(userDbPath).users || []).map(user => ({
+            usernameText: user.usernameText,
+            publicKeyJwk: user.publicKeyJwk || null,
+            signingCertDer: user.signingCertDer || null
+        }));
         sendJson(res, 200, { users: names });
         return;
     }
@@ -302,6 +338,12 @@ const server = http.createServer((req, res) => {
                     freshUser.kdf = payload.kdf;
                     freshUser.vaultVersion = 1;
                     freshUser.migratedAt = new Date().toISOString();
+                    if (payload.signingPublicKeyJwk) {
+                        freshUser.signingPublicKeyJwk = payload.signingPublicKeyJwk;
+                        freshUser.signingCertDer = payload.signingCertDer;
+                        freshUser.encryptedSigningPrivateKey = payload.encryptedSigningPrivateKey;
+                        freshUser.signingVersion = 1;
+                    }
                     delete freshUser.passwordEnc;
                     delete freshUser.publickey;
                     writeJson(userDbPath, db);
@@ -502,6 +544,167 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if (req.method === "POST" && req.url === "/transfers") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        readBody(req).then(body => {
+            try {
+                const payload = JSON.parse(body);
+                const recipient = payload.recipient;
+                const fileId = payload.fileId;
+                const wrappedDek = payload.wrappedDek;
+                if (!recipient || !USERNAME_RE.test(recipient) || me === recipient) {
+                    sendJson(res, 400, { error: "Invalid recipient" });
+                    return;
+                }
+                if (typeof fileId !== "string" || typeof wrappedDek !== "string" || wrappedDek.length < 100) {
+                    sendJson(res, 400, { error: "Invalid file transfer data" });
+                    return;
+                }
+                const userDB = readJson(userDbPath);
+                const recipientUser = (userDB.users || []).find(user => user.usernameText === recipient);
+                if (!recipientUser) {
+                    sendJson(res, 404, { error: "Recipient not found" });
+                    return;
+                }
+                if (!recipientUser.publicKeyJwk) {
+                    sendJson(res, 409, { error: "Recipient cannot receive encrypted files yet" });
+                    return;
+                }
+                const file = findFile(fileId);
+                if (!file || file.owner !== me) {
+                    sendJson(res, 404, { error: "File not found" });
+                    return;
+                }
+                if (!file.signed || !file.signature) {
+                    sendJson(res, 409, { error: "Only signed PDF files can be sent" });
+                    return;
+                }
+                if (file.mime !== "application/pdf") {
+                    sendJson(res, 400, { error: "Only PDF files can be sent" });
+                    return;
+                }
+
+                const sourcePath = path.join(filesFolder, `${file.id}.bin`);
+                if (!fs.existsSync(sourcePath)) {
+                    sendJson(res, 404, { error: "Encrypted file content not found" });
+                    return;
+                }
+                const transferDb = readJson(transfersPath);
+                if (!Array.isArray(transferDb.transfers)) transferDb.transfers = [];
+                const transferId = randomUUID();
+                const snapshotPath = path.join(transfersFolder, `${transferId}.bin`);
+                fs.copyFileSync(sourcePath, snapshotPath);
+                securePrivateFile(snapshotPath);
+                const transfer = {
+                    id: transferId,
+                    sender: me,
+                    recipient,
+                    fileId: file.id,
+                    filename: file.filename,
+                    field: file.field,
+                    mime: file.mime,
+                    size: file.size,
+                    alg: "AES-GCM",
+                    iv: file.iv,
+                    wrappedDek,
+                    version: file.version,
+                    signature: file.signature,
+                    sentAt: new Date().toISOString()
+                };
+                transferDb.transfers.push(transfer);
+                writeJson(transfersPath, transferDb);
+                sendJson(res, 201, { success: true, transfer: { id: transfer.id } });
+            } catch {
+                sendJson(res, 400, { error: "Invalid request body" });
+            }
+        }).catch(() => sendJson(res, 413, { error: "Body too large" }));
+        return;
+    }
+
+    if (req.method === "GET" && req.url === "/transfers") {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const userDB = readJson(userDbPath);
+        const users = new Map((userDB.users || []).map(user => [user.usernameText, user]));
+        const transfers = readJson(transfersPath).transfers || [];
+        const safe = transfer => {
+            const sender = users.get(transfer.sender);
+            return {
+                id: transfer.id,
+                sender: transfer.sender,
+                recipient: transfer.recipient,
+                fileId: transfer.fileId,
+                filename: transfer.filename,
+                field: transfer.field,
+                mime: transfer.mime,
+                size: transfer.size,
+                signature: transfer.signature || null,
+                sentAt: transfer.sentAt,
+                senderSigningCertDer: sender?.signingCertDer || null,
+                senderSigningPublicKeyJwk: sender?.signingPublicKeyJwk || null
+            };
+        };
+        sendJson(res, 200, {
+            incoming: transfers.filter(transfer => transfer.recipient === me).map(safe),
+            outgoing: transfers.filter(transfer => transfer.sender === me).map(safe)
+        });
+        return;
+    }
+
+    if (req.method === "GET" && /^\/transfers\/[^/]+\/(meta|content)$/.test(req.url)) {
+        const me = requireAuth(req, res);
+        if (!me) return;
+        const url = new URL(req.url, "http://localhost");
+        const match = /^\/transfers\/([^/]+)\/(meta|content)$/.exec(url.pathname);
+        if (!match) {
+            sendJson(res, 400, { error: "Bad transfer request" });
+            return;
+        }
+        const transferId = decodeURIComponent(match[1]);
+        const action = match[2];
+        const transfer = (readJson(transfersPath).transfers || [])
+            .find(item => item.id === transferId && item.recipient === me);
+        if (!transfer) {
+            sendJson(res, 404, { error: "Transfer not found" });
+            return;
+        }
+        if (action === "meta") {
+            const sender = findUser(transfer.sender);
+            sendJson(res, 200, {
+                id: transfer.id,
+                sender: transfer.sender,
+                recipient: transfer.recipient,
+                filename: transfer.filename,
+                field: transfer.field,
+                mime: transfer.mime,
+                size: transfer.size,
+                iv: transfer.iv,
+                wrappedDek: transfer.wrappedDek,
+                alg: transfer.alg,
+                version: transfer.version,
+                signature: transfer.signature,
+                sentAt: transfer.sentAt,
+                senderSigningCertDer: sender?.signingCertDer || null,
+                senderSigningPublicKeyJwk: sender?.signingPublicKeyJwk || null
+            });
+            return;
+        }
+        const encryptedPath = path.join(transfersFolder, `${transfer.id}.bin`);
+        if (!fs.existsSync(encryptedPath)) {
+            sendJson(res, 404, { error: "Ciphertext not found" });
+            return;
+        }
+        const stat = fs.statSync(encryptedPath);
+        res.writeHead(200, {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": stat.size,
+            "Cache-Control": "no-store"
+        });
+        fs.createReadStream(encryptedPath).pipe(res);
+        return;
+    }
+
     if (req.method === "GET" && req.url === "/sections") {
         const me = requireAuth(req, res);
         if (!me) return;
@@ -660,6 +863,139 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if (req.method === "POST" && /^\/files\/[^/]+\/sign$/.test(req.url)) {
+        const me = requireAuth(req, res);
+        if (!me) {
+            req.resume();
+            return;
+        }
+        const fileId = decodeURIComponent(req.url.split("?")[0].slice("/files/".length, -"/sign".length));
+        const file = findFile(fileId);
+        if (!file) {
+            req.resume();
+            sendJson(res, 404, { error: "File not found" });
+            return;
+        }
+        if (file.owner !== me) {
+            req.resume();
+            sendJson(res, 403, { error: "Forbidden" });
+            return;
+        }
+        if (!String(file.filename).toLowerCase().endsWith(".pdf")) {
+            req.resume();
+            sendJson(res, 400, { error: "Only PDF files can be signed" });
+            return;
+        }
+        if (file.signed) {
+            req.resume();
+            sendJson(res, 409, { error: "File is already signed" });
+            return;
+        }
+
+        const busboy = Busboy({ headers: req.headers, limits: { fileSize: 50 * 1024 * 1024 } });
+        const meta = {};
+        let tempPath = null;
+        let receivedFile = false;
+        let failed = null;
+        const pending = [];
+        const fail = (code, message) => {
+            if (!failed) failed = { code, message };
+        };
+
+        busboy.on("field", (name, value) => {
+            if (["filename", "iv", "wrappedDek", "alg", "version", "signature"].includes(name)) {
+                meta[name] = value;
+            }
+        });
+        busboy.on("file", (name, stream) => {
+            if (receivedFile) {
+                fail(400, "Only one file is allowed");
+                stream.resume();
+                return;
+            }
+            receivedFile = true;
+            tempPath = path.join(filesFolder, `${fileId}.signing.tmp`);
+            const writeStream = fs.createWriteStream(tempPath);
+            pending.push(new Promise((resolve, reject) => {
+                writeStream.on("finish", resolve);
+                writeStream.on("error", reject);
+            }));
+            stream.on("limit", () => fail(413, "File too large"));
+            stream.pipe(writeStream);
+        });
+        busboy.on("error", error => fail(400, error.message));
+        busboy.on("close", async () => {
+            try {
+                await Promise.all(pending);
+                if (failed) throw Object.assign(new Error(failed.message), { code: failed.code });
+                if (!receivedFile || !meta.iv || !meta.wrappedDek || !meta.signature) {
+                    throw Object.assign(new Error("Missing signed file data"), { code: 400 });
+                }
+                if (meta.filename !== file.filename) {
+                    throw Object.assign(new Error("Signed file must keep its original filename"), { code: 400 });
+                }
+                let signature;
+                try {
+                    signature = JSON.parse(meta.signature);
+                } catch {
+                    throw Object.assign(new Error("Invalid signature metadata"), { code: 400 });
+                }
+                if (signature?.alg !== "CMS-SHA256-RSA" ||
+                    typeof signature.signer !== "string" ||
+                    typeof signature.certB64 !== "string" ||
+                    typeof signature.documentHash !== "string" ||
+                    typeof signature.signedAt !== "string") {
+                    throw Object.assign(new Error("Invalid signature metadata"), { code: 400 });
+                }
+                const signerUser = findUser(me);
+                if (!signerUser?.signingCertDer ||
+                    signature.signer !== me ||
+                    signature.certB64 !== signerUser.signingCertDer) {
+                    throw Object.assign(new Error("Signature does not match the account signing key"), { code: 400 });
+                }
+
+                securePrivateFile(tempPath);
+                const targetPath = path.join(filesFolder, `${fileId}.bin`);
+                fs.renameSync(tempPath, targetPath);
+                securePrivateFile(targetPath);
+                tempPath = null;
+
+                const db = readJson(filesPath);
+                const record = (db.files || []).find(item => item.id === fileId);
+                if (!record) throw Object.assign(new Error("File not found"), { code: 404 });
+                record.iv = meta.iv;
+                record.wrappedDek = meta.wrappedDek;
+                record.alg = "AES-GCM";
+                record.version = Number(meta.version) || 1;
+                record.size = fs.statSync(targetPath).size;
+                record.signed = true;
+                record.signature = {
+                    alg: signature.alg,
+                    signer: signature.signer,
+                    signedAt: signature.signedAt,
+                    certB64: signature.certB64,
+                    documentHash: signature.documentHash
+                };
+                record.signedAt = new Date().toISOString();
+                writeJson(filesPath, db);
+
+                const requestDb = readJson(viewRequestsPath);
+                for (const request of requestDb.requests || []) {
+                    if (request.recipient !== me) continue;
+                    request.wrappedFileKeys = (request.wrappedFileKeys || []).filter(item => item.fileId !== fileId);
+                }
+                writeJson(viewRequestsPath, requestDb);
+
+                sendJson(res, 200, { success: true, file: publicFileMeta(record, record.wrappedDek) });
+            } catch (error) {
+                if (tempPath) fs.rmSync(tempPath, { force: true });
+                if (!res.headersSent) sendJson(res, error.code || 500, { error: error.message || "Could not store signed file" });
+            }
+        });
+        req.pipe(busboy);
+        return;
+    }
+
     if (req.method === "DELETE" && req.url.startsWith("/files/")) {
         const me = requireAuth(req, res);
         if (!me) return;
@@ -685,6 +1021,15 @@ const server = http.createServer((req, res) => {
             request.wrappedFileKeys = (request.wrappedFileKeys || []).filter(item => item.fileId !== fileId);
         }
         writeJson(viewRequestsPath, requestDb);
+
+        const transferDb = readJson(transfersPath);
+        for (const item of transferDb.transfers || []) {
+            if (item.fileId === fileId) {
+                fs.rmSync(path.join(transfersFolder, `${item.id}.bin`), { force: true });
+            }
+        }
+        transferDb.transfers = (transferDb.transfers || []).filter(item => item.fileId !== fileId);
+        writeJson(transfersPath, transferDb);
         sendJson(res, 200, { success: true });
         return;
     }

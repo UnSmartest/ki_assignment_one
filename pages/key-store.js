@@ -44,9 +44,9 @@
     // Every method fails soft. If IndexedDB is unavailable (some private modes) the app
     // simply falls back to asking for the password on the document page.
 
-    async function save({ username, privateKey, vault }) {
+    async function save({ username, privateKey, signingPrivateKey, vault }) {
         try {
-            await run("readwrite", s => s.put({ username, privateKey, vault, lastUsed: Date.now() }, SLOT));
+            await run("readwrite", s => s.put({ username, privateKey, signingPrivateKey, vault, lastUsed: Date.now() }, SLOT));
             return true;
         } catch (e) {
             console.warn("KIKeyStore.save failed:", e);
@@ -66,7 +66,11 @@
             }
             rec.lastUsed = Date.now();
             await run("readwrite", s => s.put(rec, SLOT));
-            return { privateKey: rec.privateKey, vault: rec.vault };
+            return {
+                privateKey: rec.privateKey,
+                signingPrivateKey: rec.signingPrivateKey || null,
+                vault: rec.vault
+            };
         } catch (e) {
             console.warn("KIKeyStore.load failed:", e);
             return null;
